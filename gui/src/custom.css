@@ -1,0 +1,107 @@
+/* The Custom colours window, and the colour picker it opens. Loaded only
+   while the window is open, above style.css, with every colour name (k_bg
+   and the rest) replaced by the default style's fixed colour (see
+   custom.rs), so it doesn't change with the colours being edited. The
+   window also has style.css's console class for its sizes and fonts; the
+   first rules here fix those colours. */
+
+window.custom-editor { background: @k_bg; color: @k_ink; }
+window.custom-editor headerbar { background: @k_bg; color: @k_ink; border-bottom: 1px solid @k_line; }
+.custom-editor .readout-label { color: @k_faint; }
+.custom-editor .actions { border-top: 1px solid @k_line; color: @k_soft; }
+.custom-editor button.action { border-color: @k_line; color: @k_soft; background: transparent; }
+.custom-editor button.action:not(:disabled) {
+  color: @k_action;
+  border-color: alpha(@k_action, 0.3);
+  background: alpha(@k_action, 0.10);
+}
+.custom-editor button.action:not(:disabled):hover { background: alpha(@k_action, 0.20); }
+.custom-editor button.action:not(:disabled):active { background: alpha(@k_action, 0.28); }
+.custom-editor button.action:focus-visible { outline-color: @k_ice; }
+.custom-editor scrolledwindow, .custom-editor viewport { background: transparent; }
+
+.custom-rows { padding: 14px 16px; }
+.custom-slider-name { color: @k_soft; font-size: 8pt; min-width: 76px; }
+
+/* The colour box: the colour filling a single thin frame, which is the
+   button's own border (lit on hover), with no gap or second outline. */
+.custom-editor .swatch > button,
+.custom-editor .swatch > button:hover,
+.custom-editor .swatch > button:active {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid @k_line;
+  border-radius: 3px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  outline: none;
+}
+.custom-editor .swatch > button:hover { border-color: @k_action; }
+.custom-editor .swatch colorswatch,
+.custom-editor .swatch colorswatch > overlay {
+  min-width: 28px;
+  min-height: 16px;
+  margin: 0;
+  border: none;
+  border-radius: 2px;
+  box-shadow: none;
+  outline: none;
+}
+
+.custom-editor scale { padding: 4px 0; }
+.custom-editor scale trough {
+  min-height: 4px;
+  border: none;
+  border-radius: 2px;
+  background: @k_line;
+  background-image: none;
+}
+/* No filled part: the knob's own colour is what the slider shows. */
+.custom-editor scale highlight {
+  background: transparent;
+  background-image: none;
+  border: none;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+}
+/* Knobs are filled in their row's colour (custom.rs adds those rules); the
+   outline in the text colour keeps one in the background's colour visible. */
+.custom-editor scale slider {
+  min-width: 12px;
+  min-height: 12px;
+  margin: -5px 0;
+  border: 1px solid @k_ink;
+  border-radius: 50%;
+  background-image: none;
+  box-shadow: none;
+  -gtk-icon-source: none;
+}
+
+/* GTK's colour picker keeps the desktop theme's look, but its Cancel and
+   Select get the action buttons' shape, spacing and colours (on a solid
+   background, as they sit on the theme's), and some themes, Matcha among
+   them, leave their row no room. */
+window.dialog:not(.message) .dialog-action-area { padding: 8px 12px 12px; }
+/* Font and sizes copied from button.action and window.console in
+   style.css; keep them in step. */
+window.dialog:not(.message) .dialog-action-area > button {
+  font-family: "Noto Sans Mono", "DejaVu Sans Mono", monospace;
+  font-size: 8pt;
+  min-width: 68px;
+  min-height: 22px;
+  padding: 3px 8px;
+  border: 1px solid mix(@k_bg, @k_action, 0.3);
+  border-radius: 6px;
+  box-shadow: none;
+  background: mix(@k_bg, @k_action, 0.10);
+  background-image: none;
+  color: @k_action;
+  text-shadow: none;
+}
+window.dialog:not(.message) .dialog-action-area > button + button { margin-left: 6px; }
+window.dialog:not(.message) .dialog-action-area > button:hover { background: mix(@k_bg, @k_action, 0.20); }
+window.dialog:not(.message) .dialog-action-area > button:active { background: mix(@k_bg, @k_action, 0.28); }
+window.dialog:not(.message) .dialog-action-area > button:focus-visible { outline: 1px solid @k_ice; outline-offset: 1px; }

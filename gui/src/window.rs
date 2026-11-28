@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use crate::actions;
 use crate::arp;
 use crate::config::{self, WindowConfig};
+use crate::custom;
 use crate::format;
 use crate::hidden;
 use crate::hotspot;
@@ -73,10 +74,21 @@ struct Ui {
     device: gtk::Label,
     power: gtk::Switch,
     theme: gtk::Button,
+    styles: StyleMenu,
     tabs: Tabs,
     tele: Telemetry,
     table: Table,
     actions: Actions,
+}
+
+/// The style menu's choices: one radio group per kind, each with an edit
+/// button beside Custom. Only the group for the kind showing is visible.
+/// Each array holds one per kind, by [`style::kind`].
+struct StyleMenu {
+    groups: [gtk::Box; 2],
+    radios: [Vec<gtk::CheckButton>; 2],
+    edit: [gtk::Button; 2],
+    popover: gtk::Popover,
 }
 
 struct Tabs {
@@ -154,16 +166,21 @@ struct Console {
     /// Set while the view updates the power switch, so it isn't sent back.
     syncing_power: Cell<bool>,
     css: gtk::CssProvider,
-    /// The palettes and size from iwdtray.conf.
-    config: WindowConfig,
+    /// Dark or light, and for each kind (by [`style::kind`]) the style
+    /// picked and the Custom colours, as saved or as being edited.
     dark: Cell<bool>,
+    style: [Cell<usize>; 2],
+    custom: [Cell<style::Palette>; 2],
+    /// Set while `apply_theme` updates the style menu, so it isn't sent back.
+    syncing_theme: Cell<bool>,
+    /// Set while a call to `apply_theme` waits for the main loop.
+    theme_queued: Cell<bool>,
 }
 
 impl Console {
     fn open(app: &gtk::Application, manager: gio::DBusObjectManagerClient) {
         let config = WindowConfig::load();
-        let dark = config.dark;
-        let css = style::install(config.palette(dark), dark);
+        let css = style::install(config.current_palette().as_ref(), config.dark);
 
         let ui = build_ui(app, &config);
         let console = Rc::new(Self {
@@ -185,8 +202,11 @@ impl Console {
             filter_text: RefCell::default(),
             syncing_power: Cell::new(false),
             css,
-            config,
-            dark: Cell::new(dark),
+            dark: Cell::new(config.dark),
+            style: [false, true].map(|dark| Cell::new(config.style(dark))),
+            custom: [false, true].map(|dark| Cell::new(config.custom(dark))),
+            syncing_theme: Cell::new(false),
+            theme_queued: Cell::new(false),
         });
         console.apply_theme();
         console.connect();
@@ -320,10 +340,11 @@ impl Console {
         self.ui.theme.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.dark.set(!c.dark.get());
-                c.apply_theme();
                 config::save_theme(c.dark.get());
+                c.apply_theme();
             }
         });
+        self.connect_style_menu();
         let weak = Rc::downgrade(self);
         self.ui
             .table
@@ -1032,10 +1053,113 @@ impl Console {
             .set_sensitive(rows || self.ui.table.filter.is_visible());
     }
 
-    /// Loads the current palette and points the toggle at the other one.
+    fn connect_style_menu(self: &Rc<Self>) {
+        let menu = &self.ui.styles;
+        for dark in [false, true] {
+            for (index, button) in menu.radios[style::kind(dark)].iter().enumerate() {
+                let weak = Rc::downgrade(self);
+                button.connect_toggled(move |b| {
+                    if let Some(c) = weak.upgrade()
+                        && b.is_active()
+                        && !c.syncing_theme.get()
+                    {
+                        c.pick_style(dark, index);
+                    }
+                });
+            }
+        }
+        for dark in [false, true] {
+            let edit = &menu.edit[style::kind(dark)];
+            let weak = Rc::downgrade(self);
+            edit.connect_clicked(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.edit_custom(dark);
+                }
+            });
+        }
+    }
+
+    /// Shows Custom and opens its colours window. Changes show here live.
+    /// Save keeps the colours and the choice of Custom; Cancel puts back
+    /// the saved colours and the style picked before. Nothing is saved
+    /// until Save.
+    fn edit_custom(self: &Rc<Self>, dark: bool) {
+        self.ui.styles.popover.popdown();
+        let Some(custom) = style::find(dark, "custom") else {
+            return;
+        };
+        let kind = style::kind(dark);
+        let before = self.style[kind].replace(custom);
+        let saved = self.custom[kind].get();
+        self.apply_theme();
+
+        let preview = {
+            let weak = Rc::downgrade(self);
+            move |p| {
+                if let Some(c) = weak.upgrade() {
+                    c.custom[kind].set(p);
+                    c.queue_theme();
+                }
+            }
+        };
+        let weak = Rc::downgrade(self);
+        let done = Box::new(move |keep: Option<style::Palette>| {
+            let Some(c) = weak.upgrade() else { return };
+            if let Some(p) = keep {
+                let style = (before != custom).then_some(custom);
+                config::save_custom(dark, style, &saved, &p);
+                c.custom[kind].set(p);
+            } else {
+                c.style[kind].set(before);
+                c.custom[kind].set(saved);
+            }
+            c.apply_theme();
+        });
+        let defaults = style::default_palette(dark);
+        custom::open(&self.ui.window, dark, saved, defaults, preview, done);
+    }
+
+    /// Remembers the style for its kind. The menu only offers styles of the
+    /// kind showing, so the choice shows at once.
+    fn pick_style(&self, dark: bool, index: usize) {
+        self.style[style::kind(dark)].set(index);
+        config::save_style(dark, index);
+        self.apply_theme();
+    }
+
+    /// Calls `apply_theme` once the main loop is free, once however many
+    /// changes come first (a slider being dragged sends many).
+    fn queue_theme(self: &Rc<Self>) {
+        if self.theme_queued.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(c) = weak.upgrade() {
+                c.theme_queued.set(false);
+                c.apply_theme();
+            }
+        });
+    }
+
+    /// Loads the current palette, points the toggle at the other kind, and
+    /// shows the current choices in the style menu.
     fn apply_theme(&self) {
         let dark = self.dark.get();
-        style::apply(&self.css, self.config.palette(dark), dark);
+        let kind = style::kind(dark);
+        let palette = style::resolve(dark, self.style[kind].get(), self.custom[kind].get());
+        style::apply(&self.css, palette.as_ref(), dark);
+
+        self.syncing_theme.set(true);
+        let menu = &self.ui.styles;
+        for (k, (radios, group)) in menu.radios.iter().zip(&menu.groups).enumerate() {
+            if let Some(b) = radios.get(self.style[k].get()) {
+                b.set_active(true);
+            }
+            group.set_visible(k == kind);
+        }
+        self.syncing_theme.set(false);
+
         let theme = &self.ui.theme;
         if dark {
             theme.set_icon_name("weather-clear-symbolic");
@@ -1270,6 +1394,7 @@ fn build_ui(app: &gtk::Application, config: &WindowConfig) -> Ui {
     let theme = gtk::Button::builder().valign(gtk::Align::Center).build();
     theme.add_css_class("theme-toggle");
     header.pack_start(&theme);
+    let styles = build_style_menu(&header);
     window.set_titlebar(Some(&header));
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1285,10 +1410,83 @@ fn build_ui(app: &gtk::Application, config: &WindowConfig) -> Ui {
         device,
         power,
         theme,
+        styles,
         tabs,
         tele,
         table,
         actions,
+    }
+}
+
+/// The palette button next to the sun/moon toggle, and its menu: a radio
+/// group of styles for each kind, only one of which shows at a time.
+fn build_style_menu(header: &gtk::HeaderBar) -> StyleMenu {
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    list.add_css_class("style-list");
+    let edit = [false, true].map(|dark| {
+        let b = gtk::Button::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text(if dark {
+                "Change the custom dark colours"
+            } else {
+                "Change the custom light colours"
+            })
+            .valign(gtk::Align::Center)
+            .build();
+        b.add_css_class("custom-edit");
+        b
+    });
+    let group = |heading: &str, dark: bool| {
+        let group = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        group.append(&label(heading, "readout-label"));
+        let mut buttons: Vec<gtk::CheckButton> = Vec::new();
+        for s in style::styles(dark) {
+            let button = gtk::CheckButton::with_label(s.name);
+            match s.look {
+                style::Look::Desktop => {
+                    button.set_tooltip_text(Some("The desktop theme's own colours"));
+                }
+                style::Look::Custom => {
+                    button.set_tooltip_text(Some("Your own colours, from iwdtray.conf"));
+                }
+                style::Look::Fixed(_) => {}
+            }
+            if let Some(first) = buttons.first() {
+                button.set_group(Some(first));
+            }
+            if s.look == style::Look::Custom {
+                // The radio, then its edit button to the side.
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                line.append(&button);
+                line.append(&edit[style::kind(dark)]);
+                group.append(&line);
+            } else {
+                group.append(&button);
+            }
+            buttons.push(button);
+        }
+        list.append(&group);
+        (group, buttons)
+    };
+    let [(light_group, light), (dark_group, dark)] =
+        [("LIGHT STYLES", false), ("DARK STYLES", true)]
+            .map(|(heading, dark)| group(heading, dark));
+
+    let popover = gtk::Popover::builder().child(&list).build();
+    popover.add_css_class("styles");
+    let button = gtk::MenuButton::builder()
+        .icon_name("color-select-symbolic")
+        .tooltip_text("Styles")
+        .popover(&popover)
+        .valign(gtk::Align::Center)
+        .build();
+    button.add_css_class("theme-toggle");
+    header.pack_start(&button);
+    StyleMenu {
+        groups: [light_group, dark_group],
+        radios: [light, dark],
+        edit,
+        popover,
     }
 }
 

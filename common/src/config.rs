@@ -116,10 +116,19 @@ pub const TEMPLATE: &str = include_str!("../../data/iwdtray.conf");
 /// # Errors
 /// If the file exists but can't be read, or can't be written.
 pub fn save_user(group: &str, key: &str, value: &str) -> Result<(), String> {
-    save(&user_path(), group, key, value)
+    save(&user_path(), &[(group, key, value)])
 }
 
-fn save(path: &Path, group: &str, key: &str, value: &str) -> Result<(), String> {
+/// Like [`save_user`] for several `(group, key, value)` settings, written
+/// to the file together: all of them or, if the write fails, none.
+///
+/// # Errors
+/// If the file exists but can't be read, or can't be written.
+pub fn save_user_all(settings: &[(&str, &str, &str)]) -> Result<(), String> {
+    save(&user_path(), settings)
+}
+
+fn save(path: &Path, settings: &[(&str, &str, &str)]) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     // Write through a symlink (a dotfile manager's, say) rather than
     // replacing it with a plain file.
@@ -130,7 +139,9 @@ fn save(path: &Path, group: &str, key: &str, value: &str) -> Result<(), String> 
         // Don't overwrite a file we couldn't read, or its contents are lost.
         Err(e) => return Err(fail(e)),
     };
-    let text = set_line(&text, group, key, value);
+    let text = settings.iter().fold(text, |text, (group, key, value)| {
+        set_line(&text, group, key, value)
+    });
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(fail)?;
     }
@@ -306,10 +317,33 @@ mod tests {
     }
 
     #[test]
+    fn several_settings_are_saved_together() {
+        let d = Dir::new("save-all");
+        let path = d.0.join("iwdtray.conf");
+        std::fs::write(&path, "[light theme colors]\nbackground = #000000\n").unwrap();
+        save(
+            &path,
+            &[
+                ("light theme colors", "background", "#ffffff"),
+                ("light theme colors", "text", "#101010"),
+                ("window theme", "light-style", "custom"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[light theme colors]\nbackground = #ffffff\ntext = #101010\n\n\
+             [window theme]\nlight-style = custom\n"
+        );
+        // One write: no temporary files are left behind.
+        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_new_user_file_sets_only_the_changed_setting() {
         let d = Dir::new("save");
         let path = d.0.join("sub").join("iwdtray.conf");
-        save(&path, "window theme", "theme", "light").unwrap();
+        save(&path, &[("window theme", "theme", "light")]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         // The rest of the template is there, but commented out, so the
         // system-wide file still decides those settings.
@@ -339,7 +373,7 @@ mod tests {
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
         let link = d.0.join("iwdtray.conf");
         symlink(&real, &link).unwrap();
-        save(&link, "window theme", "theme", "light").unwrap();
+        save(&link, &[("window theme", "theme", "light")]).unwrap();
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(
             std::fs::read_to_string(&real).unwrap(),

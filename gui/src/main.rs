@@ -4,6 +4,7 @@
 mod actions;
 mod arp;
 mod config;
+mod custom;
 mod format;
 mod hidden;
 mod hotspot;

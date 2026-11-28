@@ -43,6 +43,28 @@ iwd must be running: `sudo systemctl enable --now iwd`.
 setting. `~/.config/iwdtray/iwdtray.conf` is the local configuration file,
 which overrides any settings in `/etc/iwdtray/iwdtray.conf`.
 
+## Styles
+
+The sun/moon button switches the window between dark and light. The palette
+button beside it picks the style for the one showing:
+
+| Dark | Light |
+|:---|:---|
+| Midnight (default), Graphite, Amber terminal, Forest, Ocean, Plum, Ember, Cobalt, Crimson, Olive, Neon | Light (default) |
+| Custom | Custom |
+| None | None |
+
+- **Custom** uses your own colours. The edit button beside it opens a window
+  with a colour box and hue, saturation and lightness sliders for each colour;
+  the colour box also opens a colour picker. Changes show as you make them;
+  Save keeps them, Cancel puts back the colours and the style you had. They
+  are saved under `[dark theme colors]` and `[light theme colors]`, which can
+  also be edited by hand.
+- **None** uses your desktop theme's own colours.
+
+The choices are saved as `theme`, `dark-style` and `light-style` under
+`[window theme]`.
+
 ## Permissions
 
 Your user must be in the group that is allowed to control iwd, then log in

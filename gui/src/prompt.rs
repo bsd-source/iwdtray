@@ -50,7 +50,7 @@ pub fn run(request: &Request) -> ExitCode {
 
     // Same palette as the main window.
     let config = WindowConfig::load();
-    let _css = style::install(config.palette(config.dark), config.dark);
+    let _css = style::install(config.current_palette().as_ref(), config.dark);
 
     let main_loop = glib::MainLoop::new(None, false);
     let answer = Answer::default();

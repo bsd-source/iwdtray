@@ -43,7 +43,12 @@ window.console switch slider {
   box-shadow: none;
 }
 window.console switch:checked slider { background: @k_switch; }
-button.theme-toggle {
+/* The small outlined buttons: sun/moon and the style menu's (a menu
+   button wraps a plain one) in the header, and the edit button beside
+   Custom in that menu, smaller and lit in the button colour. */
+button.theme-toggle,
+menubutton.theme-toggle > button,
+button.custom-edit {
   background: transparent;
   border: 1px solid @k_line;
   border-radius: 6px;
@@ -53,7 +58,11 @@ button.theme-toggle {
   padding: 3px 6px;
   color: @k_soft;
 }
-button.theme-toggle:hover { color: @k_amber; border-color: alpha(@k_amber, 0.7); background: alpha(@k_amber, 0.10); }
+button.theme-toggle:hover,
+menubutton.theme-toggle > button:hover,
+menubutton.theme-toggle > button:checked { color: @k_amber; border-color: alpha(@k_amber, 0.7); background: alpha(@k_amber, 0.10); }
+button.custom-edit { border-radius: 5px; padding: 1px 4px; }
+button.custom-edit:hover { color: @k_action; border-color: alpha(@k_action, 0.7); background: alpha(@k_action, 0.10); }
 
 .tele { padding: 14px 16px 12px; border-bottom: 1px solid @k_line; }
 .ssid { font-size: 12pt; font-weight: 600; }
@@ -149,6 +158,8 @@ list.clients row { padding-left: 0; padding-right: 0; }
 
 .actions { padding: 8px 12px 10px; border-top: 1px solid @k_line; color: @k_soft; font-size: 8pt; }
 button.action {
+  /* Sizes and font kept in step with the colour picker's buttons in
+     custom.css, which copies them (GTK 4.12 CSS has no variables). */
   /* One fixed width for every action button, wide enough for "Disconnect". */
   min-width: 68px;
   background: transparent;
@@ -156,7 +167,9 @@ button.action {
   border-radius: 6px;
   box-shadow: none;
   padding: 3px 8px;
-  min-height: 0;
+  /* With the padding and border, as tall as the text boxes beside them
+     (the hidden-network and hotspot fields). */
+  min-height: 22px;
   color: @k_soft;
 }
 /* Every action that can be used right now uses the action colour
@@ -179,3 +192,34 @@ button.action:disabled,
 button.action:disabled label { opacity: 1; color: mix(@k_soft, @k_ink, 0.5); }
 button.action:disabled { border-color: alpha(@k_soft, 0.28); background: alpha(@k_soft, 0.06); }
 button.action:focus-visible { outline: 1px solid @k_ice; outline-offset: 1px; }
+
+/* The style menu, in the window's own colours (its button is with the
+   sun/moon one, above). */
+popover.styles > contents { background: @k_panel; color: @k_ink; border: 1px solid @k_line; border-radius: 8px; padding: 0; }
+popover.styles > arrow { background: @k_panel; border-color: @k_line; }
+.style-list { padding: 10px 12px; }
+.style-list .readout-label { margin-top: 4px; }
+.style-list checkbutton { color: @k_ink; padding: 2px 0; outline: none; }
+/* The radios are drawn here rather than by the GTK theme, whose own (often
+   images) clash with these colours and box shapes. */
+.style-list radio {
+  -gtk-icon-source: none;
+  min-width: 6px;
+  min-height: 6px;
+  margin-right: 6px;
+  padding: 0;
+  border: 1px solid alpha(@k_soft, 0.7);
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+/* A thin outline and a small dot, both in the button colour; the inset
+   shadow is the gap between them. */
+.style-list radio:checked {
+  border-color: @k_action;
+  background: @k_action;
+  box-shadow: inset 0 0 0 1.5px @k_panel;
+}
+.style-list checkbutton:hover radio:not(:checked) { border-color: @k_action; }
+.style-list checkbutton:focus-visible label { text-decoration: underline; }

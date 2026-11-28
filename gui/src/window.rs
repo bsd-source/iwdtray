@@ -455,7 +455,6 @@ impl Console {
         let Some(device) = iwd::first_device(&self.manager) else {
             return;
         };
-        page.password.set_text("");
         let progress = self.set_status(&format!("Starting hotspot {name}…"), false);
         let weak = Rc::downgrade(self);
         actions::start_hotspot(
@@ -465,6 +464,10 @@ impl Console {
             password,
             move |r| {
                 if let Some(c) = weak.upgrade() {
+                    // Kept after a failure, so the user can just try again.
+                    if r.is_ok() {
+                        c.ui.table.hotspot.password.set_text("");
+                    }
                     c.report(Some(progress), r, None);
                     c.queue_refresh();
                 }

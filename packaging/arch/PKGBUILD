@@ -2,7 +2,7 @@
 
 pkgname=iwdtray
 pkgver=0.1.0
-pkgrel=1
+pkgrel=3
 pkgdesc='Tray icon and GUI front-end for iwd'
 url='https://github.com/bsd-source/iwdtray'
 arch=('x86_64')

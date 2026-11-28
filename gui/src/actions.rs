@@ -146,6 +146,21 @@ fn start_hotspot_within(
         return done(Err(missing("Wi-Fi")));
     };
 
+    // We are about to take the device off Wi-Fi. If the hotspot then fails
+    // to start, put it back rather than leave it with neither.
+    let start = {
+        let dev = dev.clone();
+        move |ap: &gio::DBusProxy, done: Done| {
+            start(
+                ap,
+                Box::new(move |r| match r {
+                    Ok(()) => done(Ok(())),
+                    Err(e) => back_to_station(&dev, e, done),
+                }),
+            );
+        }
+    };
+
     // `done` and the waiting state are shared by three paths (access point
     // appears, mode change fails, timeout); whichever comes first wins.
     let waiting: Waiting = Rc::new(RefCell::new(Some((Box::new(done), Box::new(start)))));
@@ -180,15 +195,16 @@ fn start_hotspot_within(
     // replies. glib::timeout_add_*_local attach to the global default
     // context instead, which made parallel tests fight over it.
     glib::MainContext::ref_thread_default().spawn_local({
-        let (waiting, finish) = (Rc::clone(&waiting), finish.clone());
+        let (waiting, finish, dev) = (Rc::clone(&waiting), finish.clone(), dev.clone());
         async move {
             glib::timeout_future_seconds(timeout).await;
             if let Some((done, _)) = waiting.borrow_mut().take() {
                 finish();
-                done(Err(glib::Error::new(
+                let e = glib::Error::new(
                     gio::IOErrorEnum::TimedOut,
                     "The device didn't switch to hotspot mode.",
-                )));
+                );
+                back_to_station(&dev, e, done);
             }
         }
     });
@@ -200,6 +216,17 @@ fn start_hotspot_within(
             finish();
             done(Err(e));
         }
+    });
+}
+
+/// Returns `dev` to station mode after a failed hotspot start, then reports
+/// `error` (the reason the start failed, not any trouble switching back).
+fn back_to_station(dev: &gio::DBusProxy, error: glib::Error, done: Done) {
+    iwd::set_property(dev, "Mode", &"station".to_variant(), move |r| {
+        if let Err(e) = r {
+            eprintln!("Cannot return to station mode: {e}");
+        }
+        done(Err(error));
     });
 }
 
@@ -354,6 +381,45 @@ mod tests {
             let err = finished(ctx, &o).expect_err("times out");
             assert!(err.matches(gio::IOErrorEnum::TimedOut), "got {err}");
             assert!(!iwd.calls().iter().any(|c| c.starts_with("AccessPoint.")));
+            // Wi-Fi comes back rather than staying off.
+            assert_eq!(
+                calls_from(&iwd, "Device.Mode"),
+                ["Device.Mode='ap'", "Device.Mode='station'"]
+            );
+        });
+    }
+
+    #[test]
+    fn a_failed_start_returns_to_wi_fi() {
+        with_context(|ctx| {
+            let iwd = MockIwd::start();
+            let m = manager(&iwd);
+            let (o, done) = outcome();
+            // Too short; the fake iwd refuses it, as iwd does.
+            super::start_hotspot(
+                &m,
+                DEVICE,
+                "MyHotspot".into(),
+                Zeroizing::new("short".into()),
+                done,
+            );
+            let err = finished(ctx, &o).expect_err("start fails");
+            // The start's own error is reported, not the switch back.
+            assert!(err.message().contains("Bad passphrase"), "got {err}");
+            assert_eq!(
+                calls_from(&iwd, "Device.Mode"),
+                [
+                    "Device.Mode='ap'",
+                    "AccessPoint.Start('MyHotspot', 'short')",
+                    "Device.Mode='station'"
+                ]
+            );
+            assert!(run_until(ctx, WAIT, || iwd::proxy(
+                &m,
+                DEVICE,
+                iwd::IFACE_STATION
+            )
+            .is_some()));
         });
     }
 

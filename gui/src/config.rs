@@ -20,7 +20,7 @@ const MIN_HEIGHT: i32 = 546;
 /// is raised to [`MIN_HEIGHT`] without a warning.
 const OLD_DEFAULT_HEIGHT: i32 = 539;
 
-/// The Custom style for one kind: the default style's colours (Midnight's
+/// The Custom style for one kind: the default style's colours (Dark's
 /// or Light's) with any colours its group sets. The shipped `iwdtray.conf`
 /// lists every colour at its default, for users to change.
 fn read_custom(config: &Config, dark: bool) -> Palette {
@@ -101,9 +101,8 @@ impl WindowConfig {
         }
     }
 
-    /// The colours of the style at `index` among the dark or light ones;
-    /// `None` for the None style, which uses the desktop's colours.
-    pub fn palette(&self, dark: bool, index: usize) -> Option<Palette> {
+    /// The colours of the style at `index` among the dark or light ones.
+    pub fn palette(&self, dark: bool, index: usize) -> Palette {
         style::resolve(dark, index, self.custom(dark))
     }
 
@@ -118,7 +117,7 @@ impl WindowConfig {
     }
 
     /// The palette for the saved settings, for the passphrase prompt.
-    pub fn current_palette(&self) -> Option<Palette> {
+    pub fn current_palette(&self) -> Palette {
         self.palette(self.dark, self.style(self.dark))
     }
 }
@@ -211,11 +210,11 @@ mod tests {
         assert!(!c.dark);
         // Too narrow is raised to the minimum; taller is fine.
         assert_eq!((c.width, c.height), (390, 700));
-        let light = c.current_palette().unwrap();
+        let light = c.current_palette();
         assert_eq!(light.neon, style::Rgb(255, 165, 0));
         // A bad colour keeps the default; the dark Custom is untouched.
         assert_eq!(light.action, style::LIGHT.action);
-        assert_eq!(c.palette(true, custom_index(true)), Some(style::DARK));
+        assert_eq!(c.palette(true, custom_index(true)), style::DARK);
     }
 
     #[test]
@@ -248,11 +247,12 @@ mod tests {
     #[test]
     fn styles_are_chosen_by_name() {
         let c = WindowConfig::from_config(&Config::from_text(
-            "[window theme]\ntheme = light\ndark-style = amber-terminal\nlight-style = none\n",
+            "[window theme]\ntheme = light\ndark-style = custom\nlight-style = light\n",
         ));
-        assert_eq!(c.palette(true, c.style(true)), Some(style::AMBER_TERMINAL));
-        assert_eq!(c.palette(false, c.style(false)), None);
-        assert_eq!(c.current_palette(), None);
+        assert_eq!(c.style(true), custom_index(true));
+        assert_eq!(c.palette(true, c.style(true)), style::DARK);
+        assert_eq!(c.style(false), 0);
+        assert_eq!(c.current_palette(), style::LIGHT);
     }
 
     #[test]
@@ -260,42 +260,31 @@ mod tests {
         let c = WindowConfig::from_config(&Config::from_text(
             "[dark theme colors]\nbackground = #010203\n",
         ));
-        let mine = c.palette(true, custom_index(true)).unwrap();
+        let mine = c.palette(true, custom_index(true));
         assert_eq!(mine.bg, style::Rgb(1, 2, 3));
         assert_eq!(mine.ink, style::DARK.ink);
         // The named styles keep their own colours.
-        assert_eq!(c.palette(true, 0), Some(style::DARK));
-        let graphite = style::find(true, "graphite").unwrap();
-        assert_eq!(c.palette(true, graphite), Some(style::GRAPHITE));
-        assert_eq!(c.palette(false, custom_index(false)), Some(style::LIGHT));
-    }
-
-    #[test]
-    fn none_uses_the_desktops_colours() {
-        let c = WindowConfig::from_config(&Config::from_text(
-            "[window theme]\ndark-style = none\n[dark theme colors]\nbackground = #010203\n",
-        ));
-        assert_eq!(c.style(true), style::find(true, "none").unwrap());
-        assert_eq!(c.current_palette(), None);
+        assert_eq!(c.palette(true, 0), style::DARK);
+        assert_eq!(c.palette(false, custom_index(false)), style::LIGHT);
     }
 
     #[test]
     fn unknown_styles_and_themes_fall_back_to_the_defaults() {
-        // Not options: auto and random were tried and dropped.
-        for (theme, dark_pick) in [("purple", "light"), ("auto", "random")] {
+        // Not options: auto, random and none were tried and dropped.
+        for (theme, dark_pick) in [("purple", "light"), ("auto", "random"), ("dark", "none")] {
             let c = WindowConfig::from_config(&Config::from_text(&format!(
                 "[window theme]\ntheme = {theme}\ndark-style = {dark_pick}\nlight-style = nope\n"
             )));
             // None of these is a dark style.
-            assert_eq!((c.dark, c.style), (true, [0, 0]));
+            assert_eq!((c.dark, c.style), (true, [0, 0]), "{theme} {dark_pick}");
         }
     }
 
     #[test]
     fn the_shipped_file_leaves_custom_at_the_defaults() {
         let c = WindowConfig::from_config(&Config::from_text(TEMPLATE));
-        assert_eq!(c.palette(true, custom_index(true)), Some(style::DARK));
-        assert_eq!(c.palette(false, custom_index(false)), Some(style::LIGHT));
+        assert_eq!(c.palette(true, custom_index(true)), style::DARK);
+        assert_eq!(c.palette(false, custom_index(false)), style::LIGHT);
     }
 
     #[test]

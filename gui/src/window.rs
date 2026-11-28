@@ -180,7 +180,7 @@ struct Console {
 impl Console {
     fn open(app: &gtk::Application, manager: gio::DBusObjectManagerClient) {
         let config = WindowConfig::load();
-        let css = style::install(config.current_palette().as_ref(), config.dark);
+        let css = style::install(&config.current_palette(), config.dark);
 
         let ui = build_ui(app, &config);
         let console = Rc::new(Self {
@@ -1148,7 +1148,7 @@ impl Console {
         let dark = self.dark.get();
         let kind = style::kind(dark);
         let palette = style::resolve(dark, self.style[kind].get(), self.custom[kind].get());
-        style::apply(&self.css, palette.as_ref(), dark);
+        style::apply(&self.css, &palette, dark);
 
         self.syncing_theme.set(true);
         let menu = &self.ui.styles;
@@ -1442,19 +1442,11 @@ fn build_style_menu(header: &gtk::HeaderBar) -> StyleMenu {
         let mut buttons: Vec<gtk::CheckButton> = Vec::new();
         for s in style::styles(dark) {
             let button = gtk::CheckButton::with_label(s.name);
-            match s.look {
-                style::Look::Desktop => {
-                    button.set_tooltip_text(Some("The desktop theme's own colours"));
-                }
-                style::Look::Custom => {
-                    button.set_tooltip_text(Some("Your own colours, from iwdtray.conf"));
-                }
-                style::Look::Fixed(_) => {}
-            }
             if let Some(first) = buttons.first() {
                 button.set_group(Some(first));
             }
             if s.look == style::Look::Custom {
+                button.set_tooltip_text(Some("Your own colours, from iwdtray.conf"));
                 // The radio, then its edit button to the side.
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 line.append(&button);

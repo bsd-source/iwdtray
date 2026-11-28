@@ -127,7 +127,7 @@ pub fn open(
 fn button_bar(dark: bool) -> (gtk::Box, [gtk::Button; 3]) {
     let reset = gtk::Button::with_label("Reset");
     reset.set_tooltip_text(Some(if dark {
-        "Back to Midnight's colours"
+        "Back to Dark's colours"
     } else {
         "Back to Light's colours"
     }));

@@ -2,7 +2,7 @@
 
 A tray icon and GUI front-end for [iwd](https://iwd.wiki.kernel.org/) written in Rust.
 
-![The iwdtray window in the dark Midnight style](docs/screenshot-dark.png)
+![The iwdtray window in the Dark style](docs/screenshot-dark.png)
 ![The iwdtray window in the Light style](docs/screenshot-light.png)
 
 ## What it does
@@ -14,8 +14,8 @@ A tray icon and GUI front-end for [iwd](https://iwd.wiki.kernel.org/) written in
 - **Saved**: known networks, with auto-connect on or off, and forget.
 - **Hotspot**: run the Wi-Fi card as an access point and see who joined.
 - **Passwords**: when iwd needs a passphrase, a small prompt asks for it.
-- **Styles**: dark and light, each in a choice of styles or your own colours
-  (see [Styles](#styles)).
+- **Styles**: dark and light, each in its own colours or yours (see
+  [Styles](#styles)).
 
 ## How it runs
 
@@ -62,23 +62,17 @@ which overrides any settings in `/etc/iwdtray/iwdtray.conf`.
 The sun/moon button switches the window between dark and light. The palette
 button beside it picks the style for the one showing:
 
-| Dark | Light |
-|:---|:---|
-| Midnight (default), Graphite, Amber terminal, Forest, Ocean, Plum, Ember, Cobalt, Crimson, Olive, Neon | Light (default) |
-| Custom | Custom |
-| None | None |
-
+- **Dark** or **Light**: the built-in colours, and the default.
 - **Custom** uses your own colours. The edit button beside it opens a window
   with a colour box and hue, saturation and lightness sliders for each colour;
   the colour box also opens a colour picker. Changes show as you make them;
   Save keeps them, Cancel puts back the colours and the style you had. They
   are saved under `[dark theme colors]` and `[light theme colors]`, which can
   also be edited by hand.
-- **None** uses your desktop theme's own colours.
 
 Dark and light each remember their own style, so switching back and forth
-keeps both. The choices are saved as `theme`, `dark-style` and `light-style` under
-`[window theme]`.
+keeps both. The choices are saved as `theme`, `dark-style` and
+`light-style` under `[window theme]`.
 
 ## Permissions
 

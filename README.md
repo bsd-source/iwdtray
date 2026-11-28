@@ -2,8 +2,22 @@
 
 A tray icon and GUI front-end for [iwd](https://iwd.wiki.kernel.org/) written in Rust.
 
-![The iwdtray window, dark theme](docs/screenshot-dark.png)
-![The iwdtray window, light theme](docs/screenshot-light.png)
+![The iwdtray window in the dark Midnight style](docs/screenshot-dark.png)
+![The iwdtray window in the Light style](docs/screenshot-light.png)
+
+## What it does
+
+- **Nearby**: networks in range with signal, security and access points;
+  connect, disconnect, rescan and filter. The connected network's link
+  details (signal, speeds, frequency, channel) are shown above the list.
+- **Hidden**: join a network that doesn't broadcast its name.
+- **Saved**: known networks, with auto-connect on or off, and forget.
+- **Hotspot**: run the Wi-Fi card as an access point and see who joined.
+- **Passwords**: when iwd needs a passphrase, a small prompt asks for it.
+- **Styles**: dark and light, each in a choice of styles or your own colours
+  (see [Styles](#styles)).
+
+## How it runs
 
 - `iwdtray` starts at login and controls the tray icon.
 - `iwdtray-gui` is the GUI front-end. It only runs when the tray icon is clicked.
@@ -62,7 +76,8 @@ button beside it picks the style for the one showing:
   also be edited by hand.
 - **None** uses your desktop theme's own colours.
 
-The choices are saved as `theme`, `dark-style` and `light-style` under
+Dark and light each remember their own style, so switching back and forth
+keeps both. The choices are saved as `theme`, `dark-style` and `light-style` under
 `[window theme]`.
 
 ## Permissions
@@ -96,6 +111,21 @@ on GitHub, not your checkout.
 `scripts/build-packages.sh` builds a `.deb` for Ubuntu 24.04+ and Debian 13+,
 and an `.rpm` for Fedora 44+, into `packaging/out`, from the last commit (not
 uncommitted changes). It needs podman.
+
+### Screenshots
+
+The screenshots in `docs` show a fake iwd with made-up networks, so no real
+network names or addresses are published. To retake them, run the fake iwd
+and point the window at it, with a scratch settings folder so your own
+settings aren't used or changed:
+
+```
+cargo run -p mock-iwd --example serve      # prints a bus address
+mkdir -p /tmp/shots/iwdtray
+printf '[window theme]\ntheme = dark\n' > /tmp/shots/iwdtray/iwdtray.conf
+DBUS_SYSTEM_BUS_ADDRESS=<address> XDG_CONFIG_HOME=/tmp/shots \
+    target/release/iwdtray-gui
+```
 
 ## Licence
 

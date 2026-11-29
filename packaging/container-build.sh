@@ -52,7 +52,7 @@ case "$kind" in
 Package: iwdtray
 Version: $VERSION-1
 Architecture: $arch
-Maintainer: bsd-source <git@null.net>
+Maintainer: bsd-source <aur.handpick677@passfwd.com>
 Homepage: https://github.com/bsd-source/iwdtray
 Installed-Size: $(du -sk --exclude=DEBIAN "$stage" | cut -f1)
 Depends: iwd, $shlibs

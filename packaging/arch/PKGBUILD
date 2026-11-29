@@ -1,7 +1,7 @@
 # Maintainer: bsd-source <git@null.net>
 
 pkgname=iwdtray
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Tray icon and GUI front-end for iwd'
 url='https://github.com/bsd-source/iwdtray'
@@ -10,7 +10,6 @@ license=('GPL-3.0-or-later')
 depends=('iwd' 'gtk4>=4.12' 'glib2' 'libgcc' 'glibc')
 makedepends=('cargo' 'git')
 checkdepends=('dbus')
-conflicts=('iwgtk')
 backup=('etc/iwdtray/iwdtray.conf')
 options=('!lto' '!debug')
 source=("$pkgname::git+$url.git#tag=v$pkgver")

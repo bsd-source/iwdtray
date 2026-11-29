@@ -27,6 +27,10 @@ running 99% of the time, using about 8 MB of memory. `iwdtray-gui` only runs
 while you use the GUI, and frees its memory when you close it. This is Linux:
 no unnecessary processes holding resources for long periods of time.
 
+iwdtray can be installed and run alongside other iwd front-ends such as
+iwgtk. Each shows its own tray icon, and iwd sends password prompts to
+whichever registered first.
+
 <br>
 
 ## Requirements

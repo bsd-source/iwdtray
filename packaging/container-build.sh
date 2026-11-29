@@ -56,7 +56,6 @@ Maintainer: bsd-source <git@null.net>
 Homepage: https://github.com/bsd-source/iwdtray
 Installed-Size: $(du -sk --exclude=DEBIAN "$stage" | cut -f1)
 Depends: iwd, $shlibs
-Conflicts: iwgtk
 Section: net
 Priority: optional
 Description: Tray icon and GUI front-end for iwd

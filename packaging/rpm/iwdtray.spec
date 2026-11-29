@@ -11,7 +11,6 @@ License:        GPL-3.0-or-later
 URL:            https://github.com/bsd-source/iwdtray
 Requires:       iwd
 Requires:       gtk4 >= 4.12
-Conflicts:      iwgtk
 
 %description
 iwdtray shows Wi-Fi status in the system tray and answers iwd's passphrase

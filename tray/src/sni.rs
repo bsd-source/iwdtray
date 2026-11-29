@@ -82,8 +82,12 @@ impl StatusNotifierItem {
                     invocation.return_value(None);
                 }
                 "SecondaryActivate" | "Scroll" => invocation.return_value(None),
-                // GDBus validates names against the introspection data first.
-                _ => unreachable!("unknown method {method}"),
+                // GDBus checks names against the introspection data first,
+                // so this is only reached if the two disagree.
+                _ => invocation.return_dbus_error(
+                    "org.freedesktop.DBus.Error.UnknownMethod",
+                    &format!("No method {method}"),
+                ),
             })
             .property(move |_, _, _, _, name| property(&shown.borrow(), name))
         })?;
@@ -165,8 +169,13 @@ fn property(d: &Display, name: &str) -> Variant {
         // sent boxed, as `v`, giving (svss) where the spec says (sa(iiay)ss).
         "ToolTip" => (d.icon.as_str(), no_pixmaps(), d.title.as_str(), "").to_variant(),
         "ItemIsMenu" => false.to_variant(),
-        // GDBus validates names against the introspection data first.
-        _ => unreachable!("unknown property {name}"),
+        // GDBus checks names against the introspection data first, so this
+        // is only reached if the two disagree; an empty value rather than
+        // ending the tray.
+        _ => {
+            eprintln!("StatusNotifierItem: no property {name}");
+            "".to_variant()
+        }
     }
 }
 
@@ -206,5 +215,7 @@ mod tests {
         };
         assert_eq!(property(&d, "IconPixmap").type_().as_str(), "a(iiay)");
         assert_eq!(property(&d, "ToolTip").type_().as_str(), "(sa(iiay)ss)");
+        // An unknown name doesn't take the tray down.
+        assert_eq!(property(&d, "NoSuchProperty").str(), Some(""));
     }
 }

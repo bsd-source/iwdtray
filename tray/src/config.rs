@@ -6,17 +6,48 @@ const GROUP: &str = "tray colors";
 /// Leaves an icon in the icon theme's own colour.
 const THEME: &str = "theme";
 
-/// Tray icon colours as CSS colour strings (names, `#hex`, `rgb()`, `rgba()`);
-/// `None` keeps the icon theme's colour.
-pub struct Colors {
-    pub connected: Option<String>,
-    pub connecting: Option<String>,
-    pub disconnected: Option<String>,
-    pub wifi_off: Option<String>,
-    pub no_wifi_hardware: Option<String>,
-    pub hotspot_on: Option<String>,
-    pub hotspot_off: Option<String>,
+/// The states the tray colours its icon for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Connected,
+    Connecting,
+    Disconnected,
+    WifiOff,
+    NoWifiHardware,
+    HotspotOn,
+    HotspotOff,
 }
+
+impl Slot {
+    /// Every slot, in `[tray colors]`' order.
+    const ALL: [Self; 7] = [
+        Self::Connected,
+        Self::Connecting,
+        Self::Disconnected,
+        Self::WifiOff,
+        Self::NoWifiHardware,
+        Self::HotspotOn,
+        Self::HotspotOff,
+    ];
+
+    /// Its setting in `[tray colors]`, and the colour when that isn't set.
+    fn setting(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Connected => ("connected", "#00ff00"),
+            Self::Connecting => ("connecting", "#ffff00"),
+            Self::Disconnected => ("disconnected", "#808080"),
+            Self::WifiOff => ("wifi-off", "#808080"),
+            Self::NoWifiHardware => ("no-wifi-hardware", "#808080"),
+            Self::HotspotOn => ("hotspot-on", "#00ff00"),
+            Self::HotspotOff => ("hotspot-off", "#808080"),
+        }
+    }
+}
+
+/// Tray icon colours as CSS colour strings (names, `#hex`, `rgb()`, `rgba()`),
+/// by [`Slot`]; `None` keeps the icon theme's colour.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Colors([Option<String>; 7]);
 
 impl Colors {
     pub fn load() -> Self {
@@ -24,7 +55,9 @@ impl Colors {
     }
 
     fn from_config(config: &Config) -> Self {
-        let color = |key: &str, default: &str| {
+        config.warn_unknown(GROUP, &Slot::ALL.map(|s| s.setting().0));
+        Self(Slot::ALL.map(|slot| {
+            let (key, default) = slot.setting();
             let value = config
                 .string(GROUP, key)
                 .unwrap_or_else(|| default.to_owned());
@@ -38,30 +71,15 @@ impl Colors {
                 );
                 Some(default.to_owned())
             }
-        };
-        let colors = Self {
-            connected: color("connected", "#00ff00"),
-            connecting: color("connecting", "#ffff00"),
-            disconnected: color("disconnected", "#808080"),
-            wifi_off: color("wifi-off", "#808080"),
-            no_wifi_hardware: color("no-wifi-hardware", "#808080"),
-            hotspot_on: color("hotspot-on", "#00ff00"),
-            hotspot_off: color("hotspot-off", "#808080"),
-        };
-        config.warn_unknown(GROUP, &KEYS);
-        colors
+        }))
+    }
+
+    /// The colour for `slot`, or `None` for the icon theme's own.
+    pub fn get(&self, slot: Slot) -> Option<&str> {
+        let index = Slot::ALL.iter().position(|s| *s == slot)?;
+        self.0[index].as_deref()
     }
 }
-
-const KEYS: [&str; 7] = [
-    "connected",
-    "connecting",
-    "disconnected",
-    "wifi-off",
-    "no-wifi-hardware",
-    "hotspot-on",
-    "hotspot-off",
-];
 
 /// Colours are pasted into generated SVG, so allow only characters that CSS
 /// colour syntax needs. Validity itself is left to the SVG renderer.
@@ -77,7 +95,7 @@ fn is_safe_color(value: &str) -> bool {
 mod tests {
     use iwdtray_common::config::{Config, TEMPLATE};
 
-    use super::{Colors, is_safe_color};
+    use super::{Colors, GROUP, Slot, is_safe_color};
 
     #[test]
     fn accepts_css_colors() {
@@ -100,24 +118,27 @@ mod tests {
     }
 
     #[test]
+    fn colours_come_from_the_file_or_the_theme() {
+        let c = Colors::from_config(&Config::from_text(
+            "[tray colors]\nconnected = orange\nwifi-off = theme\nhotspot-on = red;x\n",
+        ));
+        assert_eq!(c.get(Slot::Connected), Some("orange"));
+        assert_eq!(c.get(Slot::WifiOff), None);
+        // Unsafe, so the default.
+        assert_eq!(c.get(Slot::HotspotOn), Some("#00ff00"));
+        assert_eq!(c.get(Slot::Connecting), Some("#ffff00"));
+    }
+
+    #[test]
     fn the_shipped_file_lists_every_colour_at_its_default() {
         let config = Config::from_text(TEMPLATE);
-        let from_file = Colors::from_config(&config);
-        let defaults = Colors::from_config(&Config::from_files(&[]));
-        let all = |c: &Colors| {
-            [
-                c.connected.clone(),
-                c.connecting.clone(),
-                c.disconnected.clone(),
-                c.wifi_off.clone(),
-                c.no_wifi_hardware.clone(),
-                c.hotspot_on.clone(),
-                c.hotspot_off.clone(),
-            ]
-        };
-        assert_eq!(all(&from_file), all(&defaults));
-        for key in super::KEYS {
-            assert!(config.string(super::GROUP, key).is_some(), "{key} missing");
+        assert_eq!(
+            Colors::from_config(&config),
+            Colors::from_config(&Config::from_files(&[]))
+        );
+        for slot in Slot::ALL {
+            let (key, _) = slot.setting();
+            assert!(config.string(GROUP, key).is_some(), "{key} missing");
         }
     }
 }

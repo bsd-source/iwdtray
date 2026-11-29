@@ -1014,6 +1014,13 @@ impl Fake {
         let path_arg = || params.child_value(0).str().unwrap_or_default().to_owned();
         match (short(iface), method) {
             ("AgentManager", "RegisterAgent") => {
+                // One agent at a time, as in iwd.
+                if self.agent.borrow().is_some() {
+                    return Err((
+                        "net.connman.iwd.AlreadyExists".into(),
+                        "Already exists".into(),
+                    ));
+                }
                 *self.agent.borrow_mut() = Some((sender.to_owned(), path_arg()));
             }
             ("AgentManager", "UnregisterAgent") => {

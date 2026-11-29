@@ -141,17 +141,26 @@ impl Drop for Agent {
             self.inner.manager.disconnect(id);
         }
         if self.inner.registered.get() {
-            call_agent_manager(&self.inner.manager.connection(), "UnregisterAgent");
+            call_agent_manager(&self.inner.manager.connection(), "UnregisterAgent", |_| {});
         }
     }
 }
 
 impl Inner {
-    fn on_iwd_owner_changed(&self) {
-        let running = self.manager.name_owner().is_some();
-        self.registered.set(running);
-        if running {
-            call_agent_manager(&self.manager.connection(), "RegisterAgent");
+    fn on_iwd_owner_changed(self: &Rc<Self>) {
+        // Registered only once iwd says so; until then, and whenever it
+        // isn't running, there is nothing to unregister.
+        self.registered.set(false);
+        if self.manager.name_owner().is_some() {
+            let weak = Rc::downgrade(self);
+            call_agent_manager(&self.manager.connection(), "RegisterAgent", move |ok| {
+                // Unless iwd stopped while answering.
+                if let Some(inner) = weak.upgrade() {
+                    inner
+                        .registered
+                        .set(ok && inner.manager.name_owner().is_some());
+                }
+            });
         } else {
             // iwd is gone; whatever it asked for no longer matters.
             self.cancel_pending("iwd stopped");
@@ -319,7 +328,13 @@ fn reply_for(kind: Kind, answer: &[u8]) -> Option<Variant> {
     }
 }
 
-fn call_agent_manager(connection: &gio::DBusConnection, method: &'static str) {
+/// Calls `method` on iwd's agent manager for our agent, then `done` with
+/// whether it succeeded.
+fn call_agent_manager(
+    connection: &gio::DBusConnection,
+    method: &'static str,
+    done: impl FnOnce(bool) + 'static,
+) {
     let path = glib::variant::ObjectPath::try_from(AGENT_PATH).expect("valid object path");
     connection.call(
         Some(IWD_NAME),
@@ -332,9 +347,10 @@ fn call_agent_manager(connection: &gio::DBusConnection, method: &'static str) {
         -1,
         gio::Cancellable::NONE,
         move |result| {
-            if let Err(e) = result {
+            if let Err(e) = &result {
                 eprintln!("iwd {method} failed: {e}");
             }
+            done(result.is_ok());
         },
     );
 }
@@ -472,6 +488,66 @@ mod iwd_tests {
                     .count()
             };
             assert!(run_until(ctx, WAIT, || registrations() == 2));
+        });
+    }
+
+    /// The calls to the fake iwd's agent manager so far.
+    fn agent_calls(iwd: &MockIwd) -> Vec<String> {
+        iwd.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("AgentManager."))
+            .collect()
+    }
+
+    #[test]
+    fn unregisters_on_the_way_out() {
+        with_context(|ctx| {
+            let iwd = MockIwd::start();
+            let prompt = fake_prompt("printf hunter22");
+            let agent = start(ctx, &iwd, &prompt);
+            // Once iwd has answered the registration.
+            run_until(ctx, Duration::from_millis(300), || false);
+            drop(agent);
+            assert!(run_until(ctx, WAIT, || agent_calls(&iwd)
+                .iter()
+                .any(|c| c.starts_with("AgentManager.UnregisterAgent"))));
+        });
+    }
+
+    #[test]
+    fn a_refused_registration_is_not_undone() {
+        with_context(|ctx| {
+            let iwd = MockIwd::start();
+            // Another program already is iwd's agent.
+            let other = iwd.connect();
+            let path = glib::variant::ObjectPath::try_from("/other/Agent").expect("valid path");
+            other
+                .call_sync(
+                    Some("net.connman.iwd"),
+                    "/net/connman/iwd",
+                    "net.connman.iwd.AgentManager",
+                    "RegisterAgent",
+                    Some(&(path,).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    -1,
+                    gio::Cancellable::NONE,
+                )
+                .expect("the other agent registers");
+            let prompt = fake_prompt("printf hunter22");
+            let agent = start(ctx, &iwd, &prompt);
+            run_until(ctx, Duration::from_millis(300), || false);
+            drop(agent);
+            run_until(ctx, Duration::from_millis(300), || false);
+            // Two registrations (the other one's and ours, refused), and
+            // no unregistering of the other program's agent.
+            let calls = agent_calls(&iwd);
+            assert_eq!(calls.len(), 2, "{calls:?}");
+            assert!(
+                calls
+                    .iter()
+                    .all(|c| c.starts_with("AgentManager.RegisterAgent"))
+            );
         });
     }
 

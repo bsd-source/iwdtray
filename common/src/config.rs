@@ -29,10 +29,7 @@ pub struct Config {
 impl Config {
     #[must_use]
     pub fn load() -> Self {
-        let config = Self::from_files(&[
-            user_path(),
-            Path::new(SYSCONFDIR).join(DIR_NAME).join(FILE_NAME),
-        ]);
+        let config = Self::from_files(&paths());
         for file in &config.files {
             for group in file.groups() {
                 if !GROUPS.contains(&group.as_str()) {
@@ -97,6 +94,16 @@ impl Config {
             }
         }
     }
+}
+
+/// The files settings come from, the first winning: the user's, then the
+/// system-wide one. Either may be missing.
+#[must_use]
+pub fn paths() -> [PathBuf; 2] {
+    [
+        user_path(),
+        Path::new(SYSCONFDIR).join(DIR_NAME).join(FILE_NAME),
+    ]
 }
 
 /// `~/.config/iwdtray/iwdtray.conf`.

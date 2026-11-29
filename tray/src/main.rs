@@ -59,6 +59,8 @@ fn main() -> glib::ExitCode {
 
     let t = Rc::clone(&tray);
     let _theme_watch = icons::watch_xfce_theme(&session, move |theme| t.set_theme(theme));
+    // Picks up edits to [tray colors] without a restart.
+    let _settings_watch = tray::watch_settings(&tray);
 
     let t = Rc::clone(&tray);
     let monitor = match iwd::Monitor::new(move |status| t.show(status)) {

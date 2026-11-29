@@ -247,12 +247,63 @@ fn hicolor_slot(index: &glib::KeyFile, dir: &str) -> Option<String> {
 /// GTK's own default icon theme, also its fallback before `hicolor`.
 const DEFAULT_THEME: &str = "Adwaita";
 
-/// The user's icon theme: XFCE's setting, then GTK's `settings.ini`, then
-/// GTK's default.
+/// The user's icon theme: the desktop's own setting where we know where it
+/// keeps it, then GTK's `settings.ini`, then GTK's default.
 pub fn current_theme(session: &gio::DBusConnection) -> String {
-    xfconf_theme(session)
+    desktop_theme(session)
         .or_else(gtk_settings_theme)
         .unwrap_or_else(|| DEFAULT_THEME.to_owned())
+}
+
+/// The icon theme the running desktop has set, for the desktops that keep
+/// it somewhere other than GTK's `settings.ini`.
+fn desktop_theme(session: &gio::DBusConnection) -> Option<String> {
+    if on_desktop(&["XFCE"]) {
+        xfconf_theme(session)
+    } else if on_desktop(&["KDE"]) {
+        let path = glib::user_config_dir().join("kdeglobals");
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        // Plasma's default when kdeglobals doesn't say.
+        Some(kde_icon_theme(&text).unwrap_or_else(|| "breeze".to_owned()))
+    } else if on_desktop(&["X-Cinnamon", "Cinnamon"]) {
+        gsettings_theme("org.cinnamon.desktop.interface")
+    } else if on_desktop(&["MATE"]) {
+        gsettings_theme("org.mate.interface")
+    } else if on_desktop(&["GNOME", "Budgie", "Unity", "Pantheon"]) {
+        gsettings_theme("org.gnome.desktop.interface")
+    } else {
+        None
+    }
+}
+
+/// `[Icons] Theme=` from KDE's `kdeglobals`, read by hand: KDE's files use
+/// syntax (`[$i]` and the like) that `GLib`'s key file parser can reject.
+fn kde_icon_theme(kdeglobals: &str) -> Option<String> {
+    let mut in_icons = false;
+    for line in kdeglobals.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_icons = line == "[Icons]";
+        } else if in_icons
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "Theme"
+            && !value.trim().is_empty()
+        {
+            return Some(value.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// `icon-theme` from a `GSettings` schema, if the schema is installed (asking
+/// for a missing one would abort the process).
+fn gsettings_theme(schema_id: &str) -> Option<String> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(schema_id, true)?;
+    if !schema.has_key("icon-theme") {
+        return None;
+    }
+    let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+    let theme = settings.string("icon-theme");
+    (!theme.is_empty()).then(|| theme.into())
 }
 
 const XFCONF_NAME: &str = "org.xfce.Xfconf";
@@ -267,7 +318,7 @@ pub fn watch_xfce_theme(
     session: &gio::DBusConnection,
     on_change: impl Fn(String) + 'static,
 ) -> Option<gio::SignalSubscription> {
-    if !on_xfce() {
+    if !on_desktop(&["XFCE"]) {
         return None;
     }
     Some(session.subscribe_to_signal(
@@ -291,15 +342,19 @@ pub fn watch_xfce_theme(
     ))
 }
 
-fn on_xfce() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP")
-        .is_ok_and(|d| d.split(':').any(|d| d.eq_ignore_ascii_case("XFCE")))
+/// Whether `XDG_CURRENT_DESKTOP` names any of `desktops`.
+fn on_desktop(desktops: &[&str]) -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|current| {
+        current
+            .split(':')
+            .any(|d| desktops.iter().any(|want| d.eq_ignore_ascii_case(want)))
+    })
 }
 
 fn xfconf_theme(session: &gio::DBusConnection) -> Option<String> {
     // xfconfd is started on demand and exits when idle, so it must be allowed
     // to start; but only on XFCE, never launch it on other desktops.
-    if !on_xfce() {
+    if !on_desktop(&["XFCE"]) {
         return None;
     }
     let reply = session
@@ -321,13 +376,16 @@ fn xfconf_theme(session: &gio::DBusConnection) -> Option<String> {
     theme.str().map(str::to_owned)
 }
 
+/// `gtk-icon-theme-name` from GTK 4's `settings.ini`, else GTK 3's.
 fn gtk_settings_theme() -> Option<String> {
-    let file = glib::KeyFile::new();
-    let path = glib::user_config_dir().join("gtk-3.0").join("settings.ini");
-    file.load_from_file(path, glib::KeyFileFlags::NONE).ok()?;
-    file.string("Settings", "gtk-icon-theme-name")
-        .ok()
-        .map(Into::into)
+    ["gtk-4.0", "gtk-3.0"].into_iter().find_map(|version| {
+        let file = glib::KeyFile::new();
+        let path = glib::user_config_dir().join(version).join("settings.ini");
+        file.load_from_file(path, glib::KeyFileFlags::NONE).ok()?;
+        file.string("Settings", "gtk-icon-theme-name")
+            .ok()
+            .map(Into::into)
+    })
 }
 
 #[cfg(test)]
@@ -335,7 +393,7 @@ mod tests {
     use std::fmt::Write;
     use std::path::{Path, PathBuf};
 
-    use super::{find_icon, recolor};
+    use super::{find_icon, kde_icon_theme, recolor};
 
     /// A throwaway icon theme tree; removed when dropped.
     struct Themes(PathBuf);
@@ -387,6 +445,15 @@ mod tests {
     }
 
     const ICON: &str = "network-wireless-signal-good-symbolic";
+
+    #[test]
+    fn reads_kdes_icon_theme() {
+        let kdeglobals =
+            "[General]\nTheme=not-this\n\n[Icons]\nTheme = Papirus-Dark\n\n[KDE]\nTheme=nor-this\n";
+        assert_eq!(kde_icon_theme(kdeglobals).as_deref(), Some("Papirus-Dark"));
+        assert_eq!(kde_icon_theme("[Icons]\nTheme=\n"), None);
+        assert_eq!(kde_icon_theme("[$Version]\nupdate_info=x\n"), None);
+    }
 
     #[test]
     fn parents_are_searched_depth_first_with_hicolor_last() {

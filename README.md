@@ -57,6 +57,9 @@ iwd must be running: `sudo systemctl enable --now iwd`.
 setting. `~/.config/iwdtray/iwdtray.conf` is the local configuration file,
 which overrides any settings in `/etc/iwdtray/iwdtray.conf`.
 
+The tray icon picks up changes to `[tray colors]` as soon as either file is
+saved; the window reads its settings each time it opens.
+
 ## Styles
 
 The sun/moon button switches the window between dark and light. The palette

@@ -1,6 +1,6 @@
 //! What the tray shows: a snapshot of iwd's state, and its icon and title.
 
-use crate::config::Colors;
+use crate::config::{Colors, Slot};
 
 use iwdtray_common::iwd::SIGNAL_THRESHOLDS;
 
@@ -53,22 +53,21 @@ impl Status {
 
     /// The configured colour for this state, or `None` to use the theme's.
     pub fn color<'a>(&self, c: &'a Colors) -> Option<&'a str> {
-        match self {
-            Self::IwdNotRunning => None,
-            Self::NoDevice | Self::AdapterOff => c.no_wifi_hardware.as_deref(),
-            Self::DeviceOff => c.wifi_off.as_deref(),
-            Self::Disconnected => c.disconnected.as_deref(),
-            Self::Connecting { .. } => c.connecting.as_deref(),
-            Self::Connected { .. } => c.connected.as_deref(),
+        let slot = match self {
+            Self::IwdNotRunning => return None,
+            Self::NoDevice | Self::AdapterOff => Slot::NoWifiHardware,
+            Self::DeviceOff => Slot::WifiOff,
+            Self::Disconnected => Slot::Disconnected,
+            Self::Connecting { .. } => Slot::Connecting,
+            Self::Connected { .. } => Slot::Connected,
             // Ad-hoc is a rarely used, deprecated mode; it shares the
             // hotspot's colours.
-            Self::AccessPoint { started: true } | Self::AdHoc { started: true } => {
-                c.hotspot_on.as_deref()
-            }
+            Self::AccessPoint { started: true } | Self::AdHoc { started: true } => Slot::HotspotOn,
             Self::AccessPoint { started: false } | Self::AdHoc { started: false } => {
-                c.hotspot_off.as_deref()
+                Slot::HotspotOff
             }
-        }
+        };
+        c.get(slot)
     }
 
     pub fn title(&self) -> String {

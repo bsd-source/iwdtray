@@ -50,6 +50,12 @@ impl Slot {
 pub struct Colors([Option<String>; 7]);
 
 impl Colors {
+    /// Every state in the icon theme's own colour.
+    #[cfg(test)]
+    pub fn none() -> Self {
+        Self(Default::default())
+    }
+
     pub fn load() -> Self {
         Self::from_config(&Config::load())
     }

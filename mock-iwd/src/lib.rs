@@ -34,6 +34,9 @@ pub const HOME: &str = "/net/connman/iwd/0/3/lighthouse_psk";
 pub const CAFE: &str = "/net/connman/iwd/0/3/cornercafe_psk";
 pub const KNOWN_HOME: &str = "/net/connman/iwd/lighthouse_psk";
 pub const ROOT: &str = "/net/connman/iwd";
+/// A second card (a USB dongle, say), added by [`MockIwd::add_second_device`].
+pub const ADAPTER2: &str = "/net/connman/iwd/1";
+pub const DEVICE2: &str = "/net/connman/iwd/1/7";
 /// The phone the fake reports as joined to a running hotspot, in the
 /// uppercase form iwd prints MAC addresses in.
 pub const HOTSPOT_CLIENT: &str = "6A:1F:2B:3C:4D:5E";
@@ -143,8 +146,10 @@ enum Cmd {
     StopIwd,
     StartIwd,
     SwitchMode(String),
+    AddSecondDevice,
+    RemoveSecondDevice,
     CallAgent(String, Variant, mpsc::Sender<Result<Variant, String>>),
-    SignalLevel(u8),
+    SignalLevel(String, u8),
     Quit,
 }
 
@@ -283,10 +288,26 @@ impl MockIwd {
         self.send(Cmd::SwitchMode(mode.into()));
     }
 
-    /// Sends a signal level (0 strongest, 4 weakest) to the registered
-    /// signal level agent.
+    /// Sends a signal level (0 strongest, 4 weakest) to the signal level
+    /// agent registered on [`DEVICE`]'s station.
     pub fn signal_level(&self, level: u8) {
-        self.send(Cmd::SignalLevel(level));
+        self.signal_level_on(DEVICE, level);
+    }
+
+    /// Like [`MockIwd::signal_level`], for `device`'s station.
+    pub fn signal_level_on(&self, device: &str, level: u8) {
+        self.send(Cmd::SignalLevel(device.into(), level));
+    }
+
+    /// Plugs in a second card, [`DEVICE2`] (`wlan1`) on [`ADAPTER2`], in
+    /// station mode and not connected.
+    pub fn add_second_device(&self) {
+        self.send(Cmd::AddSecondDevice);
+    }
+
+    /// Unplugs the card [`MockIwd::add_second_device`] added.
+    pub fn remove_second_device(&self) {
+        self.send(Cmd::RemoveSecondDevice);
     }
 
     fn send(&self, cmd: Cmd) {
@@ -377,9 +398,10 @@ struct Fake {
     objects: RefCell<BTreeMap<String, BTreeMap<String, Props>>>,
     registrations: RefCell<HashMap<(String, String), gio::RegistrationId>>,
     calls: Arc<Mutex<Vec<String>>>,
-    /// (bus name, object path) of the registered agent and signal agent.
+    /// (bus name, object path) of the registered agent, and of each
+    /// station's signal agent by station path.
     agent: RefCell<Option<(String, String)>>,
-    signal_agent: RefCell<Option<(String, String)>>,
+    signal_agents: RefCell<HashMap<String, (String, String)>>,
 }
 
 fn run(
@@ -405,7 +427,7 @@ fn run(
             registrations: RefCell::default(),
             calls,
             agent: RefCell::default(),
-            signal_agent: RefCell::default(),
+            signal_agents: RefCell::default(),
         });
         fake.register_object_manager();
         let paths: Vec<(String, String)> = fake
@@ -798,7 +820,7 @@ impl Fake {
             Cmd::StopIwd => {
                 // A new iwd knows nothing of the old one's agents.
                 self.agent.borrow_mut().take();
-                self.signal_agent.borrow_mut().take();
+                self.signal_agents.borrow_mut().clear();
                 let _ = self.conn.call_sync(
                     Some("org.freedesktop.DBus"),
                     "/org/freedesktop/DBus",
@@ -835,9 +857,19 @@ impl Fake {
                     },
                 );
             }
-            Cmd::SignalLevel(level) => {
-                if let Some((name, path)) = self.signal_agent.borrow().clone() {
-                    let device = glib::variant::ObjectPath::try_from(DEVICE).expect("valid path");
+            Cmd::AddSecondDevice => self.add_second_device(),
+            Cmd::RemoveSecondDevice => {
+                for iface in ["Station", "StationDiagnostic", "Device"] {
+                    self.remove_interface(DEVICE2, &full(iface));
+                }
+                self.remove_interface(ADAPTER2, &full("Adapter"));
+                self.signal_agents.borrow_mut().remove(DEVICE2);
+            }
+            Cmd::SignalLevel(device, level) => {
+                let agent = self.signal_agents.borrow().get(&device).cloned();
+                if let Some((name, path)) = agent {
+                    let device =
+                        glib::variant::ObjectPath::try_from(device.as_str()).expect("valid path");
                     self.conn.call(
                         Some(&name),
                         &path,
@@ -907,14 +939,15 @@ impl Fake {
         ] {
             self.remove_interface(path, &full(iface));
         }
-        self.signal_agent.borrow_mut().take();
-        // Without its station, no network is connected any more.
+        self.signal_agents.borrow_mut().remove(path);
+        // Without its station, none of its networks is connected any more.
         let network = full("Network");
+        let prefix = format!("{path}/");
         let networks: Vec<String> = self
             .objects
             .borrow()
             .iter()
-            .filter(|(_, ifaces)| ifaces.contains_key(&network))
+            .filter(|(p, ifaces)| p.starts_with(&prefix) && ifaces.contains_key(&network))
             .map(|(p, _)| p.clone())
             .collect();
         for p in networks {
@@ -936,6 +969,43 @@ impl Fake {
             }
             _ => {}
         }
+    }
+
+    /// Adds the second card's adapter, device and idle station, announcing
+    /// each as iwd does.
+    fn add_second_device(self: &Rc<Self>) {
+        let props = |list: Vec<(&str, Variant)>| -> Props {
+            list.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+        };
+        let adapter = glib::variant::ObjectPath::try_from(ADAPTER2).expect("valid path");
+        self.add_interface(
+            ADAPTER2,
+            &full("Adapter"),
+            props(vec![
+                ("Powered", true.to_variant()),
+                ("Name", "phy1".to_variant()),
+                ("Model", "RTL8812AU".to_variant()),
+                ("Vendor", "Realtek".to_variant()),
+                ("SupportedModes", vec!["station", "ap"].to_variant()),
+            ]),
+        );
+        self.add_interface(
+            DEVICE2,
+            &full("Device"),
+            props(vec![
+                ("Name", "wlan1".to_variant()),
+                ("Address", "02:00:00:00:00:20".to_variant()),
+                ("Powered", true.to_variant()),
+                ("Adapter", adapter.to_variant()),
+                ("Mode", "station".to_variant()),
+            ]),
+        );
+        self.add_interface(
+            DEVICE2,
+            &full("Station"),
+            props(station_props("disconnected", None)),
+        );
+        self.add_interface(DEVICE2, &full("StationDiagnostic"), Props::new());
     }
 
     /// Drops the station's link; `false` if it had none.
@@ -994,9 +1064,11 @@ impl Fake {
             .collect();
         for p in described {
             self.unset(&p, &network, "KnownNetwork");
-            // Like iwd, forgetting the network in use disconnects.
-            if self.prop(&p, &network, "Connected").and_then(|v| v.get()) == Some(true) {
-                self.disconnect(DEVICE);
+            // Like iwd, forgetting the network in use disconnects its device.
+            if self.prop(&p, &network, "Connected").and_then(|v| v.get()) == Some(true)
+                && let Some((device, _)) = p.rsplit_once('/')
+            {
+                self.disconnect(device);
             }
         }
     }
@@ -1028,13 +1100,15 @@ impl Fake {
             }
             ("Station", "RegisterSignalLevelAgent") => {
                 // One per station, as in iwd.
-                if self.signal_agent.borrow().is_some() {
+                if self.signal_agents.borrow().contains_key(path) {
                     return Err((
                         "net.connman.iwd.AlreadyExists".into(),
                         "Already exists".into(),
                     ));
                 }
-                *self.signal_agent.borrow_mut() = Some((sender.to_owned(), path_arg()));
+                self.signal_agents
+                    .borrow_mut()
+                    .insert(path.to_owned(), (sender.to_owned(), path_arg()));
             }
             ("Station", "GetOrderedNetworks") => return Ok(Some(self.ordered_networks(path))),
             ("Station", "GetHiddenAccessPoints") => {

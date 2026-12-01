@@ -2,8 +2,13 @@
 //!
 //! The panel draws the icon; we only export properties, answer clicks, and
 //! (re-)register with the `StatusNotifierWatcher` whenever one appears.
+//!
+//! Each item has a bus connection of its own. Hosts find an item by its bus
+//! name at the fixed path `/StatusNotifierItem`, so two items on one
+//! connection would be one object; and closing the connection is the
+//! surest way to make every host drop the icon.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gio::glib::{self, Variant};
@@ -43,6 +48,8 @@ const IFACE: &str = "org.kde.StatusNotifierItem";
 
 /// What the panel currently shows.
 struct Display {
+    /// Stable per icon, so a host can remember its settings (shown, hidden).
+    id: String,
     icon: String,
     title: String,
     theme_path: String,
@@ -60,15 +67,18 @@ pub struct StatusNotifierItem {
 }
 
 impl StatusNotifierItem {
-    /// Exports the item on `connection` and registers it with the tray host.
+    /// Exports the item on `connection`, which becomes the item's own and
+    /// is closed when it is dropped, and registers it with the tray host.
     /// `on_activate` runs when the icon is clicked, with either button.
     /// Icon names are also looked up in `icon_theme_path`.
     pub fn new(
         connection: &gio::DBusConnection,
+        id: &str,
         icon_theme_path: &str,
         on_activate: impl Fn() + 'static,
     ) -> Result<Self, glib::Error> {
         let display = Rc::new(RefCell::new(Display {
+            id: id.to_owned(),
             icon: "network-wireless-symbolic".to_owned(),
             title: "iwdtray".to_owned(),
             theme_path: icon_theme_path.to_owned(),
@@ -92,8 +102,14 @@ impl StatusNotifierItem {
             .property(move |_, _, _, _, name| property(&shown.borrow(), name))
         })?;
 
-        // Spec-recommended well-known name: org.kde.StatusNotifierItem-<pid>-<n>.
-        let bus_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        // Spec-recommended well-known name: org.kde.StatusNotifierItem-<pid>-<n>,
+        // with n counting the items this process has made.
+        thread_local!(static COUNT: Cell<u32> = const { Cell::new(0) });
+        let n = COUNT.with(|c| {
+            c.set(c.get() + 1);
+            c.get()
+        });
+        let bus_name = format!("org.kde.StatusNotifierItem-{}-{n}", std::process::id());
         let owner = gio::bus_own_name_on_connection(
             connection,
             &bus_name,
@@ -152,13 +168,16 @@ impl Drop for StatusNotifierItem {
         if let Some(id) = self.owner.take() {
             gio::bus_unown_name(id);
         }
+        // Hosts watch the item's bus name; with the connection gone, every
+        // one of them drops the icon.
+        self.connection.close(gio::Cancellable::NONE, |_| {});
     }
 }
 
 fn property(d: &Display, name: &str) -> Variant {
     match name {
         "Category" => "Hardware".to_variant(),
-        "Id" => "iwdtray".to_variant(),
+        "Id" => d.id.to_variant(),
         "Title" => d.title.to_variant(),
         "Status" => "Active".to_variant(),
         "WindowId" => 0i32.to_variant(),
@@ -209,6 +228,7 @@ mod tests {
     #[test]
     fn properties_have_the_types_the_spec_gives() {
         let d = Display {
+            id: "iwdtray".into(),
             icon: "network-wireless-symbolic".into(),
             title: "Lighthouse".into(),
             theme_path: String::new(),

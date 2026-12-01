@@ -42,20 +42,31 @@ fn main() -> glib::ExitCode {
         eprintln!("iwdtray-gui not found next to iwdtray; no window or passphrase prompt");
     }
 
+    let address =
+        match gio::dbus_address_get_for_bus_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("Cannot find the session bus: {e}");
+                return glib::ExitCode::FAILURE;
+            }
+        };
     let window = gui.clone();
-    let tray = match tray::Tray::new(&session, move || {
-        // The window is single-instance: a second click raises it.
+    let theme = icons::current_theme(&session);
+    let tray = Rc::new(tray::Tray::new(&address, theme, move |device| {
+        // The window is single-instance: a second click raises it, showing
+        // the clicked icon's device.
         let Some(window) = &window else { return };
-        if let Err(e) = gio::Subprocess::newv(&[window.as_os_str()], gio::SubprocessFlags::NONE) {
+        let mut argv = vec![window.as_os_str()];
+        if let Some(device) = device {
+            argv.extend([
+                std::ffi::OsStr::new("--device"),
+                std::ffi::OsStr::new(device),
+            ]);
+        }
+        if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
             eprintln!("Failed to open the iwdtray window: {e}");
         }
-    }) {
-        Ok(tray) => Rc::new(tray),
-        Err(e) => {
-            eprintln!("Failed to create tray item: {e}");
-            return glib::ExitCode::FAILURE;
-        }
-    };
+    }));
 
     let t = Rc::clone(&tray);
     let _theme_watch = icons::watch_xfce_theme(&session, move |theme| t.set_theme(theme));
@@ -63,7 +74,7 @@ fn main() -> glib::ExitCode {
     let _settings_watch = tray::watch_settings(&tray);
 
     let t = Rc::clone(&tray);
-    let monitor = match iwd::Monitor::new(move |status| t.show(status)) {
+    let monitor = match iwd::Monitor::new(move |entries| t.show(entries)) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("Cannot watch iwd on the system bus: {e}");

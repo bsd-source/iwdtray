@@ -1,10 +1,12 @@
-//! Watches iwd on the system bus and reduces its state to a [`Status`].
+//! Watches iwd on the system bus and reduces its state to a [`Status`] for
+//! each wireless device.
 //!
 //! Rather than tracking individual objects (the source of most lifetime bugs
 //! in the C version), every change iwd reports triggers a full recompute
 //! from the object manager's cache, which holds only a handful of objects.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use gio::glib;
@@ -18,7 +20,8 @@ use iwdtray_common::iwd::{
 use crate::export::Exported;
 use crate::status::Status;
 
-/// Our signal level agent's object path on the system bus connection.
+/// Our signal level agent's object path on the system bus connection. One
+/// agent serves every station: iwd says which one each report is for.
 const SIGNAL_AGENT_PATH: &str = "/io/github/bsd_source/iwdtray/SignalLevelAgent";
 
 const SIGNAL_AGENT_XML: &str = r#"
@@ -29,6 +32,27 @@ const SIGNAL_AGENT_XML: &str = r#"
   </interface>
 </node>"#;
 
+/// One tray icon's worth of state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The device's object path and interface name (`wlan0`); `None` for
+    /// the single entry shown while iwd is down or has no device.
+    pub device: Option<(String, String)>,
+    pub status: Status,
+}
+
+impl Entry {
+    fn without_device(status: Status) -> Self {
+        Self {
+            device: None,
+            status,
+        }
+    }
+}
+
+/// Called with every entry whenever any of them changes.
+type OnChange = Box<dyn Fn(&[Entry])>;
+
 /// Keeps iwd under watch for as long as it is alive.
 pub struct Monitor {
     inner: Rc<Inner>,
@@ -37,20 +61,20 @@ pub struct Monitor {
 
 struct Inner {
     manager: gio::DBusObjectManagerClient,
-    on_change: Box<dyn Fn(&Status)>,
-    last: RefCell<Option<Status>>,
-    /// The station the icon follows, if any.
-    followed: RefCell<Option<Followed>>,
+    on_change: OnChange,
+    last: RefCell<Option<Vec<Entry>>>,
+    /// The stations shown, by object path.
+    followed: RefCell<HashMap<String, Followed>>,
     /// Numbers each diagnostics request, so a late reply for an earlier
     /// link is ignored.
     next_ask: Cell<u64>,
 }
 
-/// What we know about the followed station. Replaced when the station
-/// changes or goes away, so one that reappears (iwd restart, mode change)
-/// is registered with again.
+/// What we know about a station. Dropped when the station goes away, so
+/// one that reappears (iwd restart, mode change, card plugged back in) is
+/// registered with again.
+#[derive(Default)]
 struct Followed {
-    path: String,
     /// The link's signal level, from the agent or the diagnostics.
     level: Option<u8>,
     /// The diagnostics request in flight for the link's starting level.
@@ -58,9 +82,9 @@ struct Followed {
 }
 
 impl Monitor {
-    /// Starts watching iwd. `on_change` is called immediately with the current
-    /// status and again whenever it changes.
-    pub fn new(on_change: impl Fn(&Status) + 'static) -> Result<Self, glib::Error> {
+    /// Starts watching iwd. `on_change` is called immediately with an entry
+    /// per device, and again whenever any of them changes.
+    pub fn new(on_change: impl Fn(&[Entry]) + 'static) -> Result<Self, glib::Error> {
         Self::with_manager(shared::manager()?, on_change)
     }
 
@@ -68,13 +92,13 @@ impl Monitor {
     /// iwd on a private bus).
     pub fn with_manager(
         manager: gio::DBusObjectManagerClient,
-        on_change: impl Fn(&Status) + 'static,
+        on_change: impl Fn(&[Entry]) + 'static,
     ) -> Result<Self, glib::Error> {
         let inner = Rc::new(Inner {
             manager,
             on_change: Box::new(on_change),
             last: RefCell::new(None),
-            followed: RefCell::new(None),
+            followed: RefCell::default(),
             next_ask: Cell::new(0),
         });
 
@@ -131,36 +155,56 @@ fn export_signal_agent(inner: &Rc<Inner>) -> Result<Exported, glib::Error> {
 
 impl Inner {
     fn update(self: &Rc<Self>) {
-        let status = self.compute();
-        if self.last.borrow().as_ref() != Some(&status) {
-            self.last.replace(Some(status.clone()));
-            (self.on_change)(&status);
+        let entries = self.compute();
+        if self.last.borrow().as_ref() != Some(&entries) {
+            self.last.replace(Some(entries.clone()));
+            (self.on_change)(&entries);
         }
     }
 
-    fn compute(self: &Rc<Self>) -> Status {
-        match self.station() {
-            Ok(station) => self.station_status(&station),
-            Err(status) => {
-                self.followed.replace(None);
-                status
-            }
-        }
-    }
-
-    /// The followed device's station, or the status when it has none.
-    fn station(&self) -> Result<gio::DBusProxy, Status> {
+    fn compute(self: &Rc<Self>) -> Vec<Entry> {
         if self.manager.name_owner().is_none() {
-            return Err(Status::IwdNotRunning);
+            self.followed.borrow_mut().clear();
+            return vec![Entry::without_device(Status::IwdNotRunning)];
         }
-        // One tray icon for now: follow the first device, ordered by path.
-        let device = shared::first_device(&self.manager).ok_or(Status::NoDevice)?;
+        let devices = shared::devices(&self.manager);
+        if devices.is_empty() {
+            self.followed.borrow_mut().clear();
+            return vec![Entry::without_device(Status::NoDevice)];
+        }
+        let entries: Vec<Entry> = devices
+            .iter()
+            .map(|device| {
+                let path = device.object_path().to_string();
+                let name = prop_str(device, "Name").unwrap_or_else(|| path.clone());
+                let status = match self.station(device) {
+                    Ok(station) => self.station_status(&station),
+                    Err(status) => status,
+                };
+                Entry {
+                    device: Some((path, name)),
+                    status,
+                }
+            })
+            .collect();
+        // Forget stations that went away (mode change, device off or
+        // unplugged), so they are registered with again if they return.
+        // Station and device share an object path.
+        self.followed.borrow_mut().retain(|path, _| {
+            devices.iter().any(|d| d.object_path().as_str() == path)
+                && self.proxy(path, IFACE_STATION).is_some()
+        });
+        entries
+    }
+
+    /// `device`'s station, or the device's status when it has none.
+    fn station(&self, device: &gio::DBusProxy) -> Result<gio::DBusProxy, Status> {
         let adapter_powered =
-            shared::adapter(&self.manager, &device).and_then(|a| prop_bool(&a, "Powered"));
+            shared::adapter(&self.manager, device).and_then(|a| prop_bool(&a, "Powered"));
         if adapter_powered == Some(false) {
             return Err(Status::AdapterOff);
         }
-        if prop_bool(&device, "Powered") == Some(false) {
+        if prop_bool(device, "Powered") == Some(false) {
             return Err(Status::DeviceOff);
         }
         let path = device.object_path();
@@ -182,24 +226,18 @@ impl Inner {
     }
 
     fn station_status(self: &Rc<Self>, station: &gio::DBusProxy) -> Status {
-        let path = station.object_path();
-        let new = self
-            .followed
-            .borrow()
-            .as_ref()
-            .is_none_or(|f| f.path != path.as_str());
+        let path = station.object_path().to_string();
+        let new = !self.followed.borrow().contains_key(&path);
         if new {
-            self.followed.replace(Some(Followed {
-                path: path.to_string(),
-                level: None,
-                asking: None,
-            }));
+            self.followed
+                .borrow_mut()
+                .insert(path.clone(), Followed::default());
             register_signal_agent(station);
         }
         let ssid = || shared::connected_ssid(&self.manager, station);
         let state = prop_str(station, "State").unwrap_or_default();
         if shared::is_connected(&state) {
-            let level = self.followed.borrow().as_ref().and_then(|f| f.level);
+            let level = self.followed.borrow().get(&path).and_then(|f| f.level);
             if level.is_none() {
                 self.ask_level(station);
             }
@@ -211,7 +249,7 @@ impl Inner {
         // A level belongs to one link. iwd reports one only when the
         // signal crosses a threshold, so the next link's starting level is
         // read from its diagnostics instead.
-        if let Some(f) = self.followed.borrow_mut().as_mut() {
+        if let Some(f) = self.followed.borrow_mut().get_mut(&path) {
             f.level = None;
             f.asking = None;
         }
@@ -226,16 +264,15 @@ impl Inner {
         shared::proxy(&self.manager, path, iface)
     }
 
-    /// Records the followed station's signal level (`None` to forget it)
-    /// and shows it.
+    /// Records a station's signal level (`None` to forget it) and shows it.
     fn set_level(self: &Rc<Self>, station: &str, level: Option<u8>) {
-        let changed = match self.followed.borrow_mut().as_mut() {
-            Some(f) if f.path == station => {
+        let changed = match self.followed.borrow_mut().get_mut(station) {
+            Some(f) => {
                 f.level = level;
                 f.asking = None;
                 true
             }
-            _ => false,
+            None => false,
         };
         if changed {
             self.update();
@@ -253,7 +290,7 @@ impl Inner {
         let id = self.next_ask.get() + 1;
         {
             let mut followed = self.followed.borrow_mut();
-            let Some(f) = followed.as_mut().filter(|f| f.asking.is_none()) else {
+            let Some(f) = followed.get_mut(&path).filter(|f| f.asking.is_none()) else {
                 return;
             };
             f.asking = Some(id);
@@ -273,7 +310,7 @@ impl Inner {
             let current = inner
                 .followed
                 .borrow()
-                .as_ref()
+                .get(&path)
                 .is_some_and(|f| f.asking == Some(id));
             if !current {
                 return;
@@ -283,7 +320,7 @@ impl Inner {
                 // Failed: ask again on the next update, or the icon would
                 // show no level until iwd's agent reports a change.
                 None => {
-                    if let Some(f) = inner.followed.borrow_mut().as_mut() {
+                    if let Some(f) = inner.followed.borrow_mut().get_mut(&path) {
                         f.asking = None;
                     }
                 }
@@ -324,23 +361,48 @@ mod tests {
 
     use gio::glib;
     use gio::prelude::*;
-    use mock_iwd::{ADAPTER, DEVICE, HOME, MockIwd, run_until, with_context};
+    use mock_iwd::{ADAPTER, ADAPTER2, DEVICE, DEVICE2, HOME, MockIwd, run_until, with_context};
 
-    use super::Monitor;
+    use super::{Entry, Monitor};
     use crate::status::Status;
 
     const WAIT: Duration = Duration::from_secs(5);
 
+    /// The first entry's status after each change: the fake has one device
+    /// unless a test adds another.
     type Seen = Rc<RefCell<Vec<Status>>>;
+    /// Every entry after each change.
+    type SeenAll = Rc<RefCell<Vec<Vec<Entry>>>>;
 
     fn watch(iwd: &MockIwd) -> (Monitor, Seen) {
-        let seen: Seen = Rc::default();
-        let s = Rc::clone(&seen);
-        let manager = iwdtray_common::iwd::manager_on(&iwd.connect()).expect("object manager");
-        let monitor =
-            Monitor::with_manager(manager, move |status| s.borrow_mut().push(status.clone()))
-                .expect("monitor starts");
+        let (monitor, seen, _) = watch_all(iwd);
         (monitor, seen)
+    }
+
+    fn watch_all(iwd: &MockIwd) -> (Monitor, Seen, SeenAll) {
+        let seen: Seen = Rc::default();
+        let all: SeenAll = Rc::default();
+        let (s, a) = (Rc::clone(&seen), Rc::clone(&all));
+        let manager = iwdtray_common::iwd::manager_on(&iwd.connect()).expect("object manager");
+        let monitor = Monitor::with_manager(manager, move |entries| {
+            s.borrow_mut().push(entries[0].status.clone());
+            a.borrow_mut().push(entries.to_vec());
+        })
+        .expect("monitor starts");
+        (monitor, seen, all)
+    }
+
+    /// The latest status of each device, by interface name.
+    fn by_name(all: &SeenAll) -> Vec<(String, Status)> {
+        all.borrow()
+            .last()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|e| Some((e.device.clone()?.1, e.status.clone())))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn reaches(ctx: &glib::MainContext, seen: &Seen, want: &Status) -> bool {
@@ -507,6 +569,115 @@ mod tests {
                     .count()
             };
             assert!(run_until(ctx, WAIT, || registrations() == 2));
+        });
+    }
+
+    #[test]
+    fn shows_each_device() {
+        with_context(|ctx| {
+            let iwd = MockIwd::start();
+            let (_monitor, _, all) = watch_all(&iwd);
+            assert!(run_until(ctx, WAIT, || by_name(&all)
+                == [("wlan0".to_owned(), connected(Some(0)))]));
+            iwd.add_second_device();
+            let both = || {
+                by_name(&all)
+                    == [
+                        ("wlan0".to_owned(), connected(Some(0))),
+                        ("wlan1".to_owned(), Status::Disconnected),
+                    ]
+            };
+            assert!(run_until(ctx, WAIT, both), "got {:?}", by_name(&all));
+            // Each station gets its own signal level agent registration.
+            let registrations = || {
+                iwd.calls()
+                    .iter()
+                    .filter(|c| c.starts_with("Station.RegisterSignalLevelAgent"))
+                    .count()
+            };
+            assert!(run_until(ctx, WAIT, || registrations() == 2));
+
+            // The second card connects; its level goes to its own entry.
+            iwd.set(
+                DEVICE2,
+                "Station",
+                "ConnectedNetwork",
+                glib::variant::ObjectPath::try_from(HOME).expect("valid path"),
+            );
+            iwd.set(DEVICE2, "Station", "State", "connected");
+            assert!(run_until(ctx, WAIT, || by_name(&all)
+                .get(1)
+                .is_some_and(|(_, s)| *s == connected(Some(0)))));
+            iwd.signal_level_on(DEVICE2, 3);
+            let levels = || {
+                by_name(&all)
+                    == [
+                        ("wlan0".to_owned(), connected(Some(0))),
+                        ("wlan1".to_owned(), connected(Some(3))),
+                    ]
+            };
+            assert!(run_until(ctx, WAIT, levels), "got {:?}", by_name(&all));
+
+            // One card's adapter off doesn't touch the other's entry.
+            iwd.set(ADAPTER2, "Adapter", "Powered", false);
+            let off = || {
+                by_name(&all)
+                    == [
+                        ("wlan0".to_owned(), connected(Some(0))),
+                        ("wlan1".to_owned(), Status::AdapterOff),
+                    ]
+            };
+            assert!(run_until(ctx, WAIT, off), "got {:?}", by_name(&all));
+        });
+    }
+
+    #[test]
+    fn drops_an_unplugged_device_and_follows_it_again_when_back() {
+        with_context(|ctx| {
+            let iwd = MockIwd::start();
+            let (_monitor, _, all) = watch_all(&iwd);
+            // One registration per station: wlan0's and wlan1's, then
+            // wlan1's again once it is plugged back in.
+            let registrations = || {
+                iwd.calls()
+                    .iter()
+                    .filter(|c| c.starts_with("Station.RegisterSignalLevelAgent"))
+                    .count()
+            };
+            iwd.add_second_device();
+            assert!(run_until(ctx, WAIT, || by_name(&all).len() == 2));
+            assert!(run_until(ctx, WAIT, || registrations() == 2));
+            iwd.remove_second_device();
+            assert!(
+                run_until(ctx, WAIT, || by_name(&all)
+                    == [("wlan0".to_owned(), connected(Some(0)))]),
+                "got {:?}",
+                by_name(&all)
+            );
+            iwd.add_second_device();
+            assert!(run_until(ctx, WAIT, || registrations() == 3));
+        });
+    }
+
+    #[test]
+    fn one_entry_without_any_device() {
+        with_context(|ctx| {
+            let iwd = MockIwd::start();
+            let (_monitor, _, all) = watch_all(&iwd);
+            assert!(run_until(ctx, WAIT, || by_name(&all).len() == 1));
+            iwd.remove_interface(DEVICE, "Station");
+            iwd.remove_interface(DEVICE, "StationDiagnostic");
+            iwd.remove_interface(DEVICE, "Device");
+            let none = || {
+                all.borrow().last().map(Vec::as_slice)
+                    == Some(
+                        &[Entry {
+                            device: None,
+                            status: Status::NoDevice,
+                        }][..],
+                    )
+            };
+            assert!(run_until(ctx, WAIT, none), "got {:?}", all.borrow().last());
         });
     }
 }

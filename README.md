@@ -22,6 +22,12 @@ A tray icon and GUI front-end for [iwd](https://iwd.wiki.kernel.org/) written in
 - `iwdtray` starts at login and controls the tray icon.
 - `iwdtray-gui` is the GUI front-end. It only runs when the tray icon is clicked.
 
+With more than one wireless card (a USB dongle, say), each card gets its
+own tray icon, whose tooltip starts with the card's name (`wlan1: Connected
+to …`). Clicking an icon opens the window on that card; with the window
+already open, it switches to that card. Plugging a card in or out adds or
+removes its icon.
+
 There are two binaries to keep memory use low. `iwdtray` is the only one
 running 99% of the time, using about 8 MB of memory. `iwdtray-gui` only runs
 while you use the GUI, and frees its memory when you close it. This is Linux:

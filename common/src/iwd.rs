@@ -140,14 +140,45 @@ pub fn prop_bool(proxy: &gio::DBusProxy, name: &str) -> Option<bool> {
     proxy.cached_property(name)?.get()
 }
 
-/// The device iwdtray shows: the first one by object path.
+/// Every wireless device, in [`path_order`].
 #[must_use]
-pub fn first_device(manager: &gio::DBusObjectManagerClient) -> Option<gio::DBusProxy> {
-    manager
+pub fn devices(manager: &gio::DBusObjectManagerClient) -> Vec<gio::DBusProxy> {
+    let mut devices: Vec<gio::DBusProxy> = manager
         .objects()
         .iter()
         .filter_map(|o| DBusObjectExt::interface(o, IFACE_DEVICE)?.downcast().ok())
-        .min_by(|a: &gio::DBusProxy, b| a.object_path().cmp(&b.object_path()))
+        .collect();
+    devices.sort_by_cached_key(|d| path_order(&d.object_path()));
+    devices
+}
+
+/// The device shown when none was asked for: the first in [`path_order`].
+#[must_use]
+pub fn first_device(manager: &gio::DBusObjectManagerClient) -> Option<gio::DBusProxy> {
+    devices(manager).into_iter().next()
+}
+
+/// The device at `path` if it still exists, else the first one.
+#[must_use]
+pub fn device_or_first(
+    manager: &gio::DBusObjectManagerClient,
+    path: Option<&str>,
+) -> Option<gio::DBusProxy> {
+    path.and_then(|p| proxy(manager, p, IFACE_DEVICE))
+        .or_else(|| first_device(manager))
+}
+
+/// Sort key for iwd object paths (`/net/connman/iwd/<phy>/<ifindex>`):
+/// numeric parts by value, so phy 10 comes after phy 2, not before it.
+#[must_use]
+pub fn path_order(path: &str) -> Vec<(u64, String)> {
+    path.split('/')
+        .map(|part| match part.parse::<u64>() {
+            Ok(n) => (n, String::new()),
+            // Anything else compares as text, after every number.
+            Err(_) => (u64::MAX, part.to_owned()),
+        })
+        .collect()
 }
 
 /// The adapter (radio) a device belongs to.
@@ -224,7 +255,27 @@ pub fn on_any_change(manager: &gio::DBusObjectManagerClient, f: impl Fn() + Clon
 
 #[cfg(test)]
 mod tests {
-    use super::signal_level;
+    use super::{path_order, signal_level};
+
+    #[test]
+    fn device_paths_sort_by_number() {
+        let mut paths = [
+            "/net/connman/iwd/10/12",
+            "/net/connman/iwd/2/4",
+            "/net/connman/iwd/2/30",
+            "/net/connman/iwd/0/3",
+        ];
+        paths.sort_by_key(|p| path_order(p));
+        assert_eq!(
+            paths,
+            [
+                "/net/connman/iwd/0/3",
+                "/net/connman/iwd/2/4",
+                "/net/connman/iwd/2/30",
+                "/net/connman/iwd/10/12",
+            ]
+        );
+    }
 
     /// iwd picks the first threshold the reading reaches, so a reading on a
     /// threshold belongs to the stronger level.

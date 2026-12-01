@@ -40,6 +40,15 @@ impl Colorizer {
         }
     }
 
+    /// One writing to `dir`, left as it is; tests use a scratch directory.
+    #[cfg(test)]
+    pub fn in_dir(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            cache: HashMap::new(),
+        }
+    }
+
     /// Directory to advertise as the tray item's `IconThemePath`.
     pub fn dir(&self) -> &Path {
         &self.dir

@@ -5,7 +5,7 @@
 //! cache, plus the station's network lists, which iwd only gives on request.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk::gio;
 use gtk::gio::prelude::*;
@@ -27,6 +27,8 @@ use crate::style;
 use crate::widgets::{self, TABLE_GAP, label};
 
 const APP_ID: &str = "io.github.bsd_source.iwdtray";
+/// The action that switches an open window to another device.
+const SHOW_DEVICE: &str = "show-device";
 const POLL_SECONDS: u32 = 2;
 /// How often Saved's "5 min ago" times are brought up to date.
 const SAVED_TIMES_SECONDS: u32 = 30;
@@ -41,9 +43,35 @@ const FORGET_CONFIRM_SECONDS: u32 = 4;
 /// How long a finished message (an error, "Forgot …") stays on screen.
 const STATUS_SECONDS: u32 = 8;
 
-pub fn run() -> glib::ExitCode {
+/// Opens the window on `device` (an iwd object path), or on the first
+/// device when it is `None` or gone. With the window already open, in this
+/// process or another, that one is raised instead, switched to `device`.
+pub fn run(device: Option<&str>) -> glib::ExitCode {
     let app = gtk::Application::builder().application_id(APP_ID).build();
     let failed = Rc::new(Cell::new(false));
+    // The open window's console, and the device to open it on.
+    let console: Rc<RefCell<Weak<Console>>> = Rc::default();
+    let wanted = Rc::new(RefCell::new(device.map(str::to_owned)));
+
+    // How a later launch from another tray icon switches the device.
+    let show_device = gio::SimpleAction::new(SHOW_DEVICE, Some(glib::VariantTy::STRING));
+    show_device.connect_activate({
+        let (console, wanted, app) = (Rc::clone(&console), Rc::clone(&wanted), app.downgrade());
+        move |_, param| {
+            let Some(path) = param.and_then(glib::Variant::str) else {
+                return;
+            };
+            if let Some(c) = console.borrow().upgrade() {
+                c.show_device(path);
+                c.ui.window.present();
+            } else if let Some(app) = app.upgrade() {
+                *wanted.borrow_mut() = Some(path.to_owned());
+                app.activate();
+            }
+        }
+    });
+    app.add_action(&show_device);
+
     let f = Rc::clone(&failed);
     app.connect_activate(move |app| {
         // A second launch (e.g. another tray click) raises the open window.
@@ -52,13 +80,30 @@ pub fn run() -> glib::ExitCode {
             return;
         }
         match iwd::manager() {
-            Ok(manager) => Console::open(app, manager),
+            Ok(manager) => {
+                let c = Console::open(app, manager, wanted.take());
+                *console.borrow_mut() = Rc::downgrade(&c);
+            }
             Err(e) => {
                 eprintln!("Cannot reach iwd on the system bus: {e}");
                 f.set(true);
             }
         }
     });
+
+    // Another iwdtray-gui already has the window: hand it the device.
+    if let Some(path) = device {
+        if let Err(e) = app.register(gio::Cancellable::NONE) {
+            eprintln!("Cannot register iwdtray-gui on the session bus: {e}");
+            return glib::ExitCode::FAILURE;
+        }
+        if app.is_remote() {
+            app.activate_action(SHOW_DEVICE, Some(&path.to_variant()));
+            // Sends that, then Activate (which raises the window), and
+            // unregisters from the bus before this process exits.
+            return app.run_with_args::<&str>(&[]);
+        }
+    }
     // Our own arguments were already parsed in main.
     let code = app.run_with_args::<&str>(&[]);
     if failed.get() {
@@ -139,6 +184,9 @@ struct Actions {
 
 struct Console {
     manager: gio::DBusObjectManagerClient,
+    /// The device shown, by object path; the first device if `None` or
+    /// gone. Every action applies to it.
+    device: RefCell<Option<String>>,
     ui: Ui,
     networks: RefCell<Vec<Network>>,
     saved: RefCell<Vec<Saved>>,
@@ -178,13 +226,18 @@ struct Console {
 }
 
 impl Console {
-    fn open(app: &gtk::Application, manager: gio::DBusObjectManagerClient) {
+    fn open(
+        app: &gtk::Application,
+        manager: gio::DBusObjectManagerClient,
+        device: Option<String>,
+    ) -> Rc<Self> {
         let config = WindowConfig::load();
         let css = style::install(&config.current_palette(), config.dark);
 
         let ui = build_ui(app, &config);
         let console = Rc::new(Self {
             manager,
+            device: RefCell::new(device),
             ui,
             networks: RefCell::default(),
             saved: RefCell::default(),
@@ -216,6 +269,30 @@ impl Console {
         console.rescan(true);
         console.ui.window.present();
         console.ui.table.nearby_list.grab_focus();
+        console
+    }
+
+    /// The device shown: the one asked for while it exists, else the first.
+    fn device(&self) -> Option<gio::DBusProxy> {
+        iwd::device_or_first(&self.manager, self.device.borrow().as_deref())
+    }
+
+    /// Switches the window to the device at `path`.
+    fn show_device(self: &Rc<Self>, path: &str) {
+        let same = self
+            .device()
+            .is_some_and(|d| d.object_path().as_str() == path);
+        *self.device.borrow_mut() = Some(path.to_owned());
+        if same {
+            return;
+        }
+        // Nothing of the other device's may linger: its lists, readouts, a
+        // Forget waiting for its confirming click, or a message.
+        self.clear_station();
+        self.disarm_forget();
+        self.set_status("", false);
+        self.refresh();
+        self.rescan(true);
     }
 
     fn connect(self: &Rc<Self>) {
@@ -473,7 +550,7 @@ impl Console {
             );
             return;
         }
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return;
         };
         let progress = self.set_status(&format!("Starting hotspot {name}…"), false);
@@ -499,7 +576,7 @@ impl Console {
     /// Stops the hotspot and returns the device to station mode, where iwd
     /// reconnects to a saved network by itself.
     fn stop_hotspot(self: &Rc<Self>) {
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return;
         };
         self.set_status("Stopping the hotspot…", false);
@@ -599,7 +676,7 @@ impl Console {
         // Saved networks don't depend on the device, so they show even with
         // Wi-Fi off.
         self.show_saved(iwd::saved_networks(&self.manager));
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return self.show_unavailable(
                 "No wireless device found",
                 "No wireless device found.",
@@ -750,7 +827,7 @@ impl Console {
 
     /// Refreshes the hotspot's client list, adding IPs from the ARP table.
     fn poll_hotspot_clients(self: &Rc<Self>) {
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return;
         };
         let path = device.object_path().to_string();
@@ -919,7 +996,7 @@ impl Console {
     /// iwd asks the tray's agent for the password if one is needed.
     fn join_hidden(self: &Rc<Self>) {
         let name = self.ui.table.hidden.name.text().to_string();
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return;
         };
         if !iwd::valid_ssid(&name) {
@@ -1191,7 +1268,7 @@ impl Console {
     }
 
     fn station(&self) -> Option<gio::DBusProxy> {
-        let device = iwd::first_device(&self.manager)?;
+        let device = self.device()?;
         iwd::proxy(&self.manager, &device.object_path(), iwd::IFACE_STATION)
     }
 
@@ -1212,7 +1289,7 @@ impl Console {
     }
 
     fn disconnect(self: &Rc<Self>) {
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return;
         };
         let progress = self.set_status("Disconnecting…", false);
@@ -1247,7 +1324,7 @@ impl Console {
     }
 
     fn set_power(self: &Rc<Self>, on: bool) {
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return self.queue_refresh();
         };
         let weak = Rc::downgrade(self);

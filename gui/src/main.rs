@@ -20,10 +20,12 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
 
 const USAGE: &str = "\
-Usage: iwdtray-gui
+Usage: iwdtray-gui [--device <path>]
        iwdtray-gui --prompt <kind>
 
-Without arguments, opens the window.
+Without --prompt, opens the window, on the wireless device at iwd object
+path <path> if given (the tray passes the clicked icon's device), else on
+the first device. If the window is open already, raises it instead.
 
 With --prompt, asks for credentials for the network named in $IWDTRAY_SSID
 (and, for `password`, the username in $IWDTRAY_USER) and writes them to stdout,
@@ -42,7 +44,8 @@ fn main() -> ExitCode {
     let (ssid, user) = (env("IWDTRAY_SSID"), env("IWDTRAY_USER"));
 
     let request = match (args.as_slice(), ssid.as_deref(), user.as_deref()) {
-        ([], ..) => return window::run().into(),
+        ([], ..) => return window::run(None).into(),
+        (["--device", path], ..) => return window::run(Some(path)).into(),
         (["--prompt", "passphrase"], Some(ssid), _) => prompt::Request::Passphrase { ssid },
         (["--prompt", "private-key"], Some(ssid), _) => prompt::Request::PrivateKey { ssid },
         (["--prompt", "user-password"], Some(ssid), _) => prompt::Request::UserPassword { ssid },

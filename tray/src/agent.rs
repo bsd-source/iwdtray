@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gio::glib::{self, Variant};
 use gio::prelude::*;
@@ -24,6 +25,15 @@ const ENV_USER: &str = "IWDTRAY_USER";
 
 /// Upper bound on the prompt's answer; longer output is treated as invalid.
 const MAX_ANSWER: usize = 4096;
+
+/// How often to try registering again while iwd has another agent (such as
+/// iwgtk's). iwd doesn't announce when that agent goes away, so asking
+/// again is the only way to take over from it.
+const RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(30)
+};
 
 const AGENT_XML: &str = r#"
 <node>
@@ -67,6 +77,11 @@ struct Inner {
     /// Whether iwd has us as its agent: from registering until iwd stops
     /// or releases us.
     registered: Cell<bool>,
+    /// Counts iwd starts and stops, so answers meant for an iwd that has
+    /// since gone are ignored.
+    generation: Cell<u64>,
+    /// The next registration attempt, while iwd has another agent.
+    retry: RefCell<Option<glib::JoinHandle<()>>>,
     pending: RefCell<Option<Pending>>,
     next_id: Cell<u64>,
 }
@@ -95,6 +110,8 @@ impl Agent {
             manager: manager.clone(),
             prompt: prompt.to_owned(),
             registered: Cell::new(false),
+            generation: Cell::new(0),
+            retry: RefCell::new(None),
             pending: RefCell::new(None),
             next_id: Cell::new(0),
         });
@@ -137,11 +154,20 @@ impl Agent {
 impl Drop for Agent {
     fn drop(&mut self) {
         self.inner.cancel_pending("iwdtray is exiting");
+        self.inner.stop_retry();
         if let Some(id) = self.owner_handler.take() {
             self.inner.manager.disconnect(id);
         }
         if self.inner.registered.get() {
-            call_agent_manager(&self.inner.manager.connection(), "UnregisterAgent", |_| {});
+            call_agent_manager(
+                &self.inner.manager.connection(),
+                "UnregisterAgent",
+                |result| {
+                    if let Err(e) = result {
+                        eprintln!("iwd UnregisterAgent failed: {e}");
+                    }
+                },
+            );
         }
     }
 }
@@ -151,19 +177,68 @@ impl Inner {
         // Registered only once iwd says so; until then, and whenever it
         // isn't running, there is nothing to unregister.
         self.registered.set(false);
+        self.stop_retry();
+        self.generation.set(self.generation.get() + 1);
         if self.manager.name_owner().is_some() {
-            let weak = Rc::downgrade(self);
-            call_agent_manager(&self.manager.connection(), "RegisterAgent", move |ok| {
-                // Unless iwd stopped while answering.
-                if let Some(inner) = weak.upgrade() {
-                    inner
-                        .registered
-                        .set(ok && inner.manager.name_owner().is_some());
-                }
-            });
+            self.register(true);
         } else {
             // iwd is gone; whatever it asked for no longer matters.
             self.cancel_pending("iwd stopped");
+        }
+    }
+
+    /// Asks iwd to make us its agent. If it already has another, tries
+    /// again every [`RETRY`] until that one goes away or iwd stops.
+    /// Only the first refusal is logged, to keep the journal quiet.
+    fn register(self: &Rc<Self>, first: bool) {
+        let generation = self.generation.get();
+        let weak = Rc::downgrade(self);
+        call_agent_manager(&self.manager.connection(), "RegisterAgent", move |result| {
+            let Some(inner) = weak.upgrade() else { return };
+            // Unless iwd stopped or restarted while answering.
+            if inner.generation.get() != generation || inner.manager.name_owner().is_none() {
+                return;
+            }
+            match result {
+                Ok(()) => {
+                    if !first {
+                        eprintln!("Registered with iwd now that its other agent has gone");
+                    }
+                    inner.registered.set(true);
+                }
+                Err(e) => {
+                    if first {
+                        eprintln!(
+                            "iwd RegisterAgent failed: {e}; trying again every {}s",
+                            RETRY.as_secs()
+                        );
+                    }
+                    inner.schedule_retry();
+                }
+            }
+        });
+    }
+
+    fn schedule_retry(self: &Rc<Self>) {
+        // On the thread-default main context, like the D-Bus replies;
+        // glib::timeout_add_local attaches to the global default instead.
+        let weak = Rc::downgrade(self);
+        let retry = glib::MainContext::ref_thread_default().spawn_local(async move {
+            glib::timeout_future(RETRY).await;
+            if let Some(inner) = weak.upgrade() {
+                // Done once this returns, so there is nothing to abort.
+                inner.retry.take();
+                inner.register(false);
+            }
+        });
+        if let Some(old) = self.retry.replace(Some(retry)) {
+            old.abort();
+        }
+    }
+
+    fn stop_retry(&self) {
+        if let Some(retry) = self.retry.take() {
+            retry.abort();
         }
     }
 
@@ -329,11 +404,11 @@ fn reply_for(kind: Kind, answer: &[u8]) -> Option<Variant> {
 }
 
 /// Calls `method` on iwd's agent manager for our agent, then `done` with
-/// whether it succeeded.
+/// the outcome.
 fn call_agent_manager(
     connection: &gio::DBusConnection,
     method: &'static str,
-    done: impl FnOnce(bool) + 'static,
+    done: impl FnOnce(Result<(), glib::Error>) + 'static,
 ) {
     let path = glib::variant::ObjectPath::try_from(AGENT_PATH).expect("valid object path");
     connection.call(
@@ -346,12 +421,7 @@ fn call_agent_manager(
         gio::DBusCallFlags::NONE,
         -1,
         gio::Cancellable::NONE,
-        move |result| {
-            if let Err(e) = &result {
-                eprintln!("iwd {method} failed: {e}");
-            }
-            done(result.is_ok());
-        },
+        move |result| done(result.map(drop)),
     );
 }
 
@@ -539,15 +609,54 @@ mod iwd_tests {
             run_until(ctx, Duration::from_millis(300), || false);
             drop(agent);
             run_until(ctx, Duration::from_millis(300), || false);
-            // Two registrations (the other one's and ours, refused), and
-            // no unregistering of the other program's agent.
+            // Only registrations (the other one's and ours, refused, and
+            // tried again), and no unregistering of the other program's agent.
             let calls = agent_calls(&iwd);
-            assert_eq!(calls.len(), 2, "{calls:?}");
+            assert!(calls.len() >= 2, "{calls:?}");
             assert!(
                 calls
                     .iter()
-                    .all(|c| c.starts_with("AgentManager.RegisterAgent"))
+                    .all(|c| c.starts_with("AgentManager.RegisterAgent")),
+                "{calls:?}"
             );
+        });
+    }
+
+    #[test]
+    fn takes_over_once_the_other_agent_leaves() {
+        with_context(|ctx| {
+            let iwd = MockIwd::start();
+            let other = iwd.connect();
+            let path = glib::variant::ObjectPath::try_from("/other/Agent").expect("valid path");
+            let agent_manager = |method| {
+                other
+                    .call_sync(
+                        Some("net.connman.iwd"),
+                        "/net/connman/iwd",
+                        "net.connman.iwd.AgentManager",
+                        method,
+                        Some(&(path.clone(),).to_variant()),
+                        None,
+                        gio::DBusCallFlags::NONE,
+                        -1,
+                        gio::Cancellable::NONE,
+                    )
+                    .expect("the other agent's call succeeds");
+            };
+            agent_manager("RegisterAgent");
+            let prompt = fake_prompt("printf hunter22");
+            let _agent = start(ctx, &iwd, &prompt);
+            run_until(ctx, Duration::from_millis(300), || false);
+            agent_manager("UnregisterAgent");
+            // Ours is now the one iwd asks.
+            let answered = || {
+                let request = iwd.call_agent("RequestPassphrase", network());
+                matches!(
+                    wait_for(ctx, Duration::from_millis(500), &request),
+                    Some(Ok(reply)) if reply.child_value(0).str() == Some("hunter22")
+                )
+            };
+            assert!(run_until(ctx, WAIT, answered), "{:?}", agent_calls(&iwd));
         });
     }
 

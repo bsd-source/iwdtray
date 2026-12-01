@@ -178,8 +178,11 @@ impl Form {
                 Rc::clone(answer),
             );
             move |_| {
-                // Sized up front (four bytes per character at most), as
-                // growing would leave unwiped copies behind.
+                // Sized up front (four bytes per character at most), so
+                // growing doesn't leave unwiped copies behind. GTK's own
+                // copies (the entry's buffer and the strings `text()`
+                // returns) aren't wiped; they last only until this
+                // short-lived process exits.
                 let user_len = user_entry.as_ref().map_or(0, |e| e.text().len() + 1);
                 let len = user_len + 4 * widgets::secret_len(&password);
                 let mut out = Zeroizing::new(String::with_capacity(len));

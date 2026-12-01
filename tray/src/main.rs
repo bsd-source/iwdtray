@@ -1,4 +1,4 @@
-//! iwdtray tray indicator and iwd agent (Rust rewrite). Deliberately GTK-free:
+//! iwdtray tray indicator and iwd agent. Deliberately GTK-free:
 //! anything needing a window runs as a separate `iwdtray-gui` process.
 
 mod agent;

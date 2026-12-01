@@ -4,30 +4,28 @@
 #   scripts/install-user.sh            build, install, start at login
 #   scripts/install-user.sh uninstall  undo everything this script did
 #
-# Binaries go to ~/.local/lib/iwdtray, which is deliberately not on PATH. The C
-# iwgtk indicator's system autostart entry is hidden for this user only, so
-# the two don't both sit in the tray.
+# Binaries go to ~/.local/lib/iwdtray, which is deliberately not on PATH.
 set -euo pipefail
 
 prefix="$HOME/.local/lib/iwdtray"
 autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
 tray_entry="$autostart/iwdtray.desktop"
-c_override="$autostart/iwgtk-indicator.desktop"
-marker="X-iwdtray-override=true"
+# Versions before 0.1.2 hid iwgtk's autostart entry with this file.
+iwgtk_override="$autostart/iwgtk-indicator.desktop"
 
-ours() {
-    [[ -f "$c_override" ]] && grep -qx "$marker" "$c_override"
+# Removes that file, but only if one of those versions wrote it.
+remove_iwgtk_override() {
+    if [[ -f "$iwgtk_override" ]] && grep -qx "X-iwdtray-override=true" "$iwgtk_override"; then
+        rm -f "$iwgtk_override"
+        echo "iwgtk will autostart again from the next login."
+    fi
 }
 
 uninstall() {
     rm -f "$tray_entry"
     rm -rf "$prefix"
+    remove_iwgtk_override
     echo "Removed."
-    # Only remove the override if we created it.
-    if ours; then
-        rm -f "$c_override"
-        echo "The C indicator will autostart again from the next login."
-    fi
 }
 
 do_install() {
@@ -42,17 +40,7 @@ do_install() {
     mkdir -p "$autostart"
     sed "s|^Exec=.*|Exec=\"$prefix/iwdtray\"|" "$root/data/iwdtray.desktop" > "$tray_entry"
 
-    if [[ -f "$c_override" ]] && ! ours; then
-        echo "Leaving existing $c_override alone (not created by this script)." >&2
-    else
-        cat > "$c_override" <<EOF
-[Desktop Entry]
-Type=Application
-Name=iwgtk
-Hidden=true
-$marker
-EOF
-    fi
+    remove_iwgtk_override
     echo "Installed to $prefix; iwdtray starts at login."
 }
 

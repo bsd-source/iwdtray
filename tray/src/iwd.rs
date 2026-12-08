@@ -549,11 +549,19 @@ fn register_signal_agent(station: &gio::DBusProxy) {
             // Without an agent the icon still shows the connection state,
             // just not the signal strength. Not retried until the station
             // reappears, to avoid hammering iwd.
-            if let Err(e) = result {
+            if let Err(e) = result
+                && !already_registered(&e)
+            {
                 log!("Signal level agent not registered for {path}: {e}");
             }
         },
     );
+}
+
+/// Whether a refused registration means iwd still has ours from before,
+/// as when it keeps a station's agent through a radio switched off and on.
+fn already_registered(error: &glib::Error) -> bool {
+    gio::DBusError::remote_error(error).as_deref() == Some("net.connman.iwd.AlreadyExists")
 }
 
 /// Against a fake iwd on a private bus (see the `mock-iwd` crate).
@@ -567,7 +575,7 @@ mod tests {
     use gio::prelude::*;
     use mock_iwd::{ADAPTER, CAFE, DEVICE, HOME, MockIwd, run_until, with_context};
 
-    use super::{Candidate, Monitor, rank, to_stop};
+    use super::{Candidate, Monitor, already_registered, rank, to_stop};
     use crate::status::{Status, Summary};
 
     const BUILT_IN: &str = "/net/connman/iwd/0/3";
@@ -824,6 +832,19 @@ mod tests {
                 seen.borrow()
             );
         });
+    }
+
+    #[test]
+    fn an_agent_iwd_still_holds_is_no_error() {
+        let refusal = |name: &str| gio::DBusError::new_for_dbus_error(name, "refused");
+        assert!(already_registered(&refusal(
+            "net.connman.iwd.AlreadyExists"
+        )));
+        assert!(!already_registered(&refusal("net.connman.iwd.NotFound")));
+        assert!(!already_registered(&glib::Error::new(
+            gio::IOErrorEnum::TimedOut,
+            "timed out"
+        )));
     }
 
     #[test]

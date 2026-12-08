@@ -224,7 +224,7 @@ fn start_hotspot_within(
 fn back_to_station(dev: &gio::DBusProxy, error: glib::Error, done: Done) {
     iwd::set_property(dev, "Mode", &"station".to_variant(), move |r| {
         if let Err(e) = r {
-            eprintln!("Cannot return to station mode: {e}");
+            log!("Cannot return to station mode: {e}");
         }
         done(Err(error));
     });

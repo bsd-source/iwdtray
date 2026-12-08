@@ -44,7 +44,7 @@ impl Request<'_> {
 /// Shows the prompt; on success writes the answer to stdout and returns 0.
 pub fn run(request: &Request) -> ExitCode {
     if let Err(e) = gtk::init() {
-        eprintln!("Cannot initialise GTK: {e}");
+        log!("Cannot initialise GTK: {e}");
         return ExitCode::from(2);
     }
 
@@ -75,7 +75,7 @@ pub fn run(request: &Request) -> ExitCode {
         .write_all(answer.as_bytes())
         .and_then(|()| stdout.flush())
     {
-        eprintln!("Cannot write the answer: {e}");
+        log!("Cannot write the answer: {e}");
         return ExitCode::from(2);
     }
     ExitCode::SUCCESS

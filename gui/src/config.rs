@@ -34,7 +34,7 @@ fn read_custom(config: &Config, dark: bool) -> Palette {
         match gtk::gdk::RGBA::parse(&value) {
             Ok(c) => *color = Rgb::from(c),
             Err(_) => {
-                eprintln!("iwdtray.conf: [{group}] {key} = {value} is not a colour; ignoring it");
+                log!("iwdtray.conf: [{group}] {key} = {value} is not a colour; ignoring it");
             }
         }
     }
@@ -64,7 +64,7 @@ impl WindowConfig {
             None | Some("dark") => true,
             Some("light") => false,
             Some(other) => {
-                eprintln!("iwdtray.conf: [{THEME}] theme = {other} should be dark or light");
+                log!("iwdtray.conf: [{THEME}] theme = {other} should be dark or light");
                 true
             }
         };
@@ -72,7 +72,7 @@ impl WindowConfig {
             None => 0,
             Some(id) => style::find(dark, &id).unwrap_or_else(|| {
                 let known: Vec<&str> = style::styles(dark).iter().map(|s| s.id).collect();
-                eprintln!(
+                log!(
                     "iwdtray.conf: [{THEME}] {key} = {id} should be one of {}",
                     known.join(", ")
                 );
@@ -85,7 +85,7 @@ impl WindowConfig {
                 Ok(n) if n >= min => n,
                 Ok(OLD_DEFAULT_HEIGHT) if key == "height" => min,
                 _ => {
-                    eprintln!(
+                    log!(
                         "iwdtray.conf: [{SIZE}] {key} = {v} should be a number of pixels, at least {min}"
                     );
                     min
@@ -134,7 +134,7 @@ fn style_key(dark: bool) -> &'static str {
 
 fn save(key: &str, value: &str) {
     if let Err(e) = config::save_user(THEME, key, value) {
-        eprintln!("Cannot save the {key} choice: {e}");
+        log!("Cannot save the {key} choice: {e}");
     }
 }
 
@@ -159,7 +159,7 @@ pub fn save_custom(dark: bool, style: Option<usize>, before: &Palette, after: &P
         .map(|(group, key, value)| (*group, *key, value.as_str()))
         .collect();
     if let Err(e) = config::save_user_all(&settings) {
-        eprintln!("Cannot save the custom colours: {e}");
+        log!("Cannot save the custom colours: {e}");
     }
 }
 

@@ -34,7 +34,7 @@ impl Config {
         for file in &config.files {
             for group in file.groups() {
                 if !GROUPS.contains(&group.as_str()) {
-                    eprintln!("iwdtray.conf: there is no [{group}] group; ignoring it");
+                    log!("iwdtray.conf: there is no [{group}] group; ignoring it");
                 }
             }
         }
@@ -48,7 +48,7 @@ impl Config {
         match file.load_from_data(text, glib::KeyFileFlags::NONE) {
             Ok(()) => Self { files: vec![file] },
             Err(e) => {
-                eprintln!("Cannot parse settings: {e}");
+                log!("Cannot parse settings: {e}");
                 Self { files: Vec::new() }
             }
         }
@@ -65,7 +65,7 @@ impl Config {
                     Ok(()) => Some(file),
                     Err(e) => {
                         if !e.matches(glib::FileError::Noent) {
-                            eprintln!("Cannot read {}: {e}", path.display());
+                            log!("Cannot read {}: {e}", path.display());
                         }
                         None
                     }
@@ -90,7 +90,7 @@ impl Config {
         for file in &self.files {
             for key in file.keys(group).unwrap_or_default() {
                 if !known.contains(&key.as_str()) {
-                    eprintln!("iwdtray.conf: [{group}] has no setting called {key}; ignoring it");
+                    log!("iwdtray.conf: [{group}] has no setting called {key}; ignoring it");
                 }
             }
         }

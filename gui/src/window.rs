@@ -62,7 +62,7 @@ pub fn run() -> glib::ExitCode {
         match iwd::manager() {
             Ok(manager) => Console::open(app, manager),
             Err(e) => {
-                eprintln!("Cannot reach iwd on the system bus: {e}");
+                log!("Cannot reach iwd on the system bus: {e}");
                 f.set(true);
             }
         }

@@ -1,6 +1,9 @@
 //! iwdtray-gui, the GTK front end: the window, and the passphrase prompt that
 //! `iwdtray` starts when iwd asks for credentials.
 
+#[macro_use]
+extern crate iwdtray_common;
+
 mod actions;
 mod arp;
 mod config;
@@ -80,5 +83,5 @@ fn use_software_rendering() {
         .env("GDK_DISABLE", "gl,vulkan")
         .exec();
     // exec only returns on failure; carry on with GPU rendering.
-    eprintln!("Cannot restart with software rendering: {error}");
+    log!("Cannot restart with software rendering: {error}");
 }

@@ -1,20 +1,8 @@
 //! iwdtray tray indicator and iwd agent (Rust rewrite). Deliberately GTK-free:
 //! anything needing a window runs as a separate `iwdtray-gui` process.
 
-/// Like `eprintln!`, with the local time first, so a log can be lined up
-/// with iwd's and the kernel's.
-macro_rules! log {
-    ($($arg:tt)*) => {
-        eprintln!(
-            "{} {}",
-            gio::glib::DateTime::now_local()
-                .and_then(|t| t.format("%T"))
-                .map(|t| t.to_string())
-                .unwrap_or_default(),
-            format_args!($($arg)*)
-        )
-    };
-}
+#[macro_use]
+extern crate iwdtray_common;
 
 mod agent;
 mod config;

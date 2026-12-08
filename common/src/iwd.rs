@@ -78,11 +78,11 @@ pub fn fetch(
         done(match result {
             Ok(reply) if reply.type_().as_str() == format!("({ty})") => Some(reply.child_value(0)),
             Ok(reply) => {
-                eprintln!("{method} returned {}, not ({ty})", reply.type_());
+                log!("{method} returned {}, not ({ty})", reply.type_());
                 None
             }
             Err(e) => {
-                eprintln!("{method} failed: {e}");
+                log!("{method} failed: {e}");
                 None
             }
         });

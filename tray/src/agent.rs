@@ -311,7 +311,8 @@ impl Inner {
 }
 
 /// Builds the D-Bus reply from the prompt's NUL-separated answer. An empty
-/// answer means the user canceled.
+/// answer means the user canceled. Once sent, the reply's own copy is freed
+/// by glib without being wiped; only the read buffer is ours to wipe.
 fn reply_for(kind: Kind, answer: &[u8]) -> Option<Variant> {
     let answer = std::str::from_utf8(answer).ok()?;
     if answer.is_empty() {

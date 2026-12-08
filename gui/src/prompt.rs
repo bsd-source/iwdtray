@@ -187,7 +187,11 @@ impl Form {
                     out.push_str(&entry.text());
                     out.push('\0');
                 }
+                // `text()` hands back a copy that GLib frees without wiping;
+                // it lives only for this line. Emptying the entry then wipes
+                // GTK's own buffer, which it keeps in non-swappable memory.
                 out.push_str(&password.text());
+                password.set_text("");
                 *answer.borrow_mut() = Some(out);
                 window.close();
             }

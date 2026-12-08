@@ -9,7 +9,8 @@
 # deb: built on Ubuntu 24.04, installs on Ubuntu 24.04+ and Debian 13+.
 # rpm: built on Fedora 44, installs on Fedora 44+. RHEL 10 ships no iwd, and
 # RHEL 9's Pango is too old for gtk4-rs.
-# Needs podman. Cargo and rustup caches persist in podman volumes.
+# Needs podman. Cargo and rustup caches persist in podman volumes. Set
+# RUST_VERSION to build with a Rust release other than the pinned one.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,6 +34,7 @@ for k in "$@"; do
         -v "iwdtray-$k-rustup:/root/.rustup" \
         -v "iwdtray-$k-cargo:/root/.cargo" \
         -e VERSION="$version" \
+        -e RUST_VERSION \
         "${image[$k]}" bash -c 'mkdir -p /build && tar -xf /out/src.tar -C /build &&
             exec bash /build/iwdtray/packaging/container-build.sh "$0"' "$k"
 done

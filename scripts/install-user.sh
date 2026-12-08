@@ -40,7 +40,22 @@ do_install() {
 
     # The packaged autostart entry, pointed at this install.
     mkdir -p "$autostart"
-    sed "s|^Exec=.*|Exec=\"$prefix/iwdtray\"|" "$root/data/iwdtray.desktop" > "$tray_entry"
+    # Line by line rather than sed, which would read |, & or \ in the path
+    # as part of its own syntax.
+    # Inside Exec's quotes, " ` $ and \ take a backslash, and the file's own
+    # string escaping then doubles every backslash.
+    local exe="$prefix/iwdtray" line
+    exe="${exe//\\/\\\\\\\\}"
+    exe="${exe//\"/\\\\\"}"
+    exe="${exe//\`/\\\\\`}"
+    exe="${exe//\$/\\\\\$}"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == Exec=* ]]; then
+            printf 'Exec="%s"\n' "$exe"
+        else
+            printf '%s\n' "$line"
+        fi
+    done < "$root/data/iwdtray.desktop" > "$tray_entry"
 
     if [[ -f "$c_override" ]] && ! ours; then
         echo "Leaving existing $c_override alone (not created by this script)." >&2

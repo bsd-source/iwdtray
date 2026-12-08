@@ -22,11 +22,16 @@ case "$kind" in
         ;;
 esac
 
-if [[ ! -x /root/.cargo/bin/cargo ]]; then
-    curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --no-modify-path
+# One fixed Rust release, so building the same source again gives the same
+# binaries. RUST_VERSION overrides it; raise it deliberately, not by drift.
+rust="${RUST_VERSION:-1.100.1}"
+if [[ ! -x /root/.cargo/bin/rustup ]]; then
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+        sh -s -- -y -q --profile minimal --default-toolchain none --no-modify-path
 fi
 export PATH="/root/.cargo/bin:$PATH"
-rustup -q update stable
+rustup -q toolchain install --profile minimal "$rust"
+export RUSTUP_TOOLCHAIN="$rust"
 
 cd /build/iwdtray
 cargo build --locked --release

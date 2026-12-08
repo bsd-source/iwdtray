@@ -13,8 +13,9 @@ checkdepends=('dbus')
 backup=('etc/iwdtray/iwdtray.conf')
 options=('!lto' '!debug')
 source=("$pkgname::git+$url.git#tag=v$pkgver")
-# The AUR copy pins the tagged tree's checksum ('makepkg -g' after tagging).
-sha256sums=('SKIP')
+# Checksum of the tagged tree, so a moved tag fails the build. Update it
+# with 'makepkg -g' after tagging a release.
+sha256sums=('e42a49ac958bc6ffb17cd5608a481fdbee0e4d78ca81ff5d44b1c935bd28c475')
 
 prepare() {
     cd "$pkgname"

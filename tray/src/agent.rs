@@ -250,7 +250,7 @@ impl Inner {
         let process = match launcher.spawn(&argv) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("Cannot start the passphrase prompt: {e}");
+                log!("Cannot start the passphrase prompt: {e}");
                 return invocation
                     .return_dbus_error(ERROR_CANCELED, "Cannot show the passphrase prompt");
             }
@@ -286,7 +286,7 @@ impl Inner {
                     Ok((buffer, len, None)) if len <= MAX_ANSWER => reply_for(kind, &buffer[..len]),
                     Ok(_) => None,
                     Err((_, e)) => {
-                        eprintln!("Cannot read the passphrase prompt's answer: {e}");
+                        log!("Cannot read the passphrase prompt's answer: {e}");
                         None
                     }
                 };
@@ -349,7 +349,7 @@ fn call_agent_manager(
         gio::Cancellable::NONE,
         move |result| {
             if let Err(e) = &result {
-                eprintln!("iwd {method} failed: {e}");
+                log!("iwd {method} failed: {e}");
             }
             done(result.is_ok());
         },

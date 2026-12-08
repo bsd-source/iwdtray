@@ -6,28 +6,36 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::gio;
 use gtk::gio::prelude::*;
 use gtk::glib;
 use gtk::prelude::*;
 
-use zeroize::Zeroizing;
-
 use crate::actions;
 use crate::arp;
 use crate::config::{self, WindowConfig};
-use crate::custom;
 use crate::format;
 use crate::hidden;
 use crate::hotspot;
 use crate::iwd::{self, Network, Saved};
 use crate::saved;
 use crate::style;
+use crate::traffic;
 use crate::widgets::{self, TABLE_GAP, label};
 
+mod build;
+mod hotspot_tab;
+mod theme;
+
+use build::build_ui;
+
 const APP_ID: &str = "io.github.bsd_source.iwdtray";
-const POLL_SECONDS: u32 = 2;
+/// Between a device's name and its maker in the device picker.
+const LABEL_SEPARATOR: &str = " · ";
+/// How often the link readouts and the hotspot's clients are read again.
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How often Saved's "5 min ago" times are brought up to date.
 const SAVED_TIMES_SECONDS: u32 = 30;
 const NEARBY_EMPTY: &str = "No networks found. Click Rescan to look again.";
@@ -71,7 +79,12 @@ pub fn run() -> glib::ExitCode {
 /// The window's widgets, top to bottom.
 struct Ui {
     window: gtk::ApplicationWindow,
+    /// The device's name, shown when it is the only one.
     device: gtk::Label,
+    /// The choice of device, shown in its place when there are several.
+    picker: gtk::DropDown,
+    /// The width, in characters, of the picker's button: the longest name.
+    picker_width: Rc<Cell<i32>>,
     power: gtk::Switch,
     theme: gtk::Button,
     styles: StyleMenu,
@@ -153,6 +166,8 @@ struct Console {
     /// Whether the device is in AP mode, and whether its hotspot is up.
     in_ap_mode: Cell<bool>,
     hotspot_up: Cell<bool>,
+    /// The connected interface's traffic, for DOWNLOAD and UPLOAD.
+    traffic: RefCell<traffic::Meter>,
     /// Station path while connected, for the diagnostics poll.
     connected_station: RefCell<Option<String>>,
     refresh_queued: Cell<bool>,
@@ -165,6 +180,12 @@ struct Console {
     filter_text: RefCell<String>,
     /// Set while the view updates the power switch, so it isn't sent back.
     syncing_power: Cell<bool>,
+    /// The device every tab shows and acts on, by object path.
+    chosen: RefCell<Option<String>>,
+    /// The picker's entries: (object path, label), in its order.
+    picker_items: RefCell<Vec<(String, String)>>,
+    /// Set while the view updates the picker, so it isn't taken as a choice.
+    syncing_picker: Cell<bool>,
     css: gtk::CssProvider,
     /// Dark or light, and for each kind (by [`style::kind`]) the style
     /// picked and the Custom colours, as saved or as being edited.
@@ -195,12 +216,16 @@ impl Console {
             in_ap_mode: Cell::new(false),
             hotspot_up: Cell::new(false),
             connected_station: RefCell::default(),
+            traffic: RefCell::default(),
             refresh_queued: Cell::new(false),
             has_station: Cell::new(false),
             scanning: Cell::new(false),
             can_host: Cell::new(false),
             filter_text: RefCell::default(),
             syncing_power: Cell::new(false),
+            chosen: RefCell::default(),
+            picker_items: RefCell::default(),
+            syncing_picker: Cell::new(false),
             css,
             dark: Cell::new(config.dark),
             style: [false, true].map(|dark| Cell::new(config.style(dark))),
@@ -237,6 +262,19 @@ impl Console {
             // The switch's state follows iwd, set by the next refresh.
             c.set_power(on);
             glib::Propagation::Stop
+        });
+
+        let weak = Rc::downgrade(self);
+        self.ui.picker.connect_selected_notify(move |picker| {
+            if let Some(c) = weak.upgrade()
+                && !c.syncing_picker.get()
+            {
+                let index = usize::try_from(picker.selected()).unwrap_or(usize::MAX);
+                let path = c.picker_items.borrow().get(index).map(|(p, _)| p.clone());
+                if let Some(path) = path {
+                    c.choose_device(path);
+                }
+            }
         });
 
         let weak = Rc::downgrade(self);
@@ -283,7 +321,8 @@ impl Console {
         self.connect_actions();
 
         let weak = Rc::downgrade(self);
-        glib::timeout_add_seconds_local(POLL_SECONDS, move || match weak.upgrade() {
+        // Not the seconds timer, which may shift a tick to batch wake-ups.
+        glib::timeout_add_local(POLL_INTERVAL, move || match weak.upgrade() {
             Some(c) => {
                 c.poll_diagnostics();
                 glib::ControlFlow::Continue
@@ -402,116 +441,6 @@ impl Console {
         self.poll_diagnostics();
     }
 
-    fn connect_hotspot(self: &Rc<Self>) {
-        let page = &self.ui.table.hotspot;
-        let weak = Rc::downgrade(self);
-        page.name.connect_changed(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.update_actions();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        page.password.connect_changed(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.update_actions();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.ui.actions.start.connect_clicked(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.confirm_hotspot();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.ui.actions.stop.connect_clicked(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.stop_hotspot();
-            }
-        });
-    }
-
-    /// Starting a hotspot drops the current Wi-Fi connection, so ask first
-    /// while connected; with nothing to lose, start straight away.
-    fn confirm_hotspot(self: &Rc<Self>) {
-        if self.connected_station.borrow().is_none() {
-            return self.start_hotspot();
-        }
-        // Non-breaking hyphens (U+2011) keep "Wi-Fi" on one line.
-        let network = self.ui.tele.ssid.text();
-        let device = self.ui.device.text();
-        let weak = Rc::downgrade(self);
-        confirm(
-            &self.ui.window,
-            "Start hotspot?",
-            &format!(
-                "Starting the hotspot disconnects {device} from {network}.\n\n\
-                 iwd can't yet run a hotspot and a Wi\u{2011}Fi connection on the \
-                 same card at the same time (station + access point concurrency), \
-                 so Wi\u{2011}Fi stays off until you stop the hotspot."
-            ),
-            "Start hotspot",
-            move || {
-                if let Some(c) = weak.upgrade() {
-                    c.start_hotspot();
-                }
-            },
-        );
-    }
-
-    /// Switches the device to AP mode if needed and starts the hotspot.
-    fn start_hotspot(self: &Rc<Self>) {
-        let page = &self.ui.table.hotspot;
-        let name = page.name.text().to_string();
-        let password = Zeroizing::new(page.password.text().to_string());
-        if !iwd::valid_ssid(&name) {
-            return;
-        }
-        if !hotspot::valid_password(&password) {
-            self.set_status(
-                "Use only plain letters, digits and symbols in the password.",
-                true,
-            );
-            return;
-        }
-        let Some(device) = iwd::first_device(&self.manager) else {
-            return;
-        };
-        let progress = self.set_status(&format!("Starting hotspot {name}…"), false);
-        let weak = Rc::downgrade(self);
-        actions::start_hotspot(
-            &self.manager,
-            &device.object_path(),
-            name,
-            password,
-            move |r| {
-                if let Some(c) = weak.upgrade() {
-                    // Kept after a failure, so the user can just try again.
-                    if r.is_ok() {
-                        c.ui.table.hotspot.password.set_text("");
-                    }
-                    c.report(Some(progress), r, None);
-                    c.queue_refresh();
-                }
-            },
-        );
-    }
-
-    /// Stops the hotspot and returns the device to station mode, where iwd
-    /// reconnects to a saved network by itself.
-    fn stop_hotspot(self: &Rc<Self>) {
-        let Some(device) = iwd::first_device(&self.manager) else {
-            return;
-        };
-        self.set_status("Stopping the hotspot…", false);
-        let weak = Rc::downgrade(self);
-        actions::stop_hotspot(&self.manager, &device.object_path(), move |r| {
-            if let Some(c) = weak.upgrade() {
-                c.report(None, r, Some("Back on Wi-Fi."));
-                c.queue_refresh();
-            }
-        });
-    }
-
     /// Shows a device in AP mode.
     fn show_hotspot(&self, ap: &gio::DBusProxy) {
         let started = iwd::prop_bool(ap, "Started") == Some(true);
@@ -570,7 +499,7 @@ impl Console {
         *self.connected_station.borrow_mut() = None;
         self.has_station.set(false);
         self.scanning.set(false);
-        self.set_readouts(None);
+        self.set_readouts(None, None);
         self.show_networks(Vec::new());
         self.ui.table.hidden.show(Vec::new());
     }
@@ -599,7 +528,8 @@ impl Console {
         // Saved networks don't depend on the device, so they show even with
         // Wi-Fi off.
         self.show_saved(iwd::saved_networks(&self.manager));
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let devices = iwd::devices(&self.manager);
+        let Some(device) = self.pick_device(&devices) else {
             return self.show_unavailable(
                 "No wireless device found",
                 "No wireless device found.",
@@ -609,12 +539,10 @@ impl Console {
         let name = iwd::prop_str(&device, "Name").unwrap_or_default();
         ui.device.set_text(&name);
         let adapter = iwd::adapter(&self.manager, &device);
-        ui.device.set_tooltip_text(
-            adapter
-                .as_ref()
-                .and_then(|a| iwd::prop_str(a, "Model"))
-                .as_deref(),
-        );
+        let model = adapter.as_ref().and_then(|a| iwd::prop_str(a, "Model"));
+        ui.device.set_tooltip_text(model.as_deref());
+        ui.picker.set_tooltip_text(model.as_deref());
+        self.show_devices(&devices, &device);
 
         // A radio switched off by rfkill: iwd can't turn the device on.
         let radio_on = adapter.as_ref().and_then(|a| iwd::prop_bool(a, "Powered")) != Some(false);
@@ -679,7 +607,7 @@ impl Console {
         if now_connected && !was_connected {
             self.poll_diagnostics();
         } else if !now_connected {
-            self.set_readouts(None);
+            self.set_readouts(None, None);
         }
         self.update_actions();
 
@@ -718,6 +646,8 @@ impl Console {
         if no_device {
             ui.device.set_text("");
             ui.device.set_tooltip_text(None);
+            ui.device.set_visible(true);
+            ui.picker.set_visible(false);
             ui.power.set_sensitive(false);
         }
         self.update_actions();
@@ -737,6 +667,12 @@ impl Console {
         let Some(diag) = iwd::proxy(&self.manager, &path, iwd::IFACE_DIAGNOSTIC) else {
             return;
         };
+        // Read now rather than when iwd answers, so each reading is a
+        // second after the last however long iwd takes. The station's
+        // object is also its device, whose name is the interface's.
+        let rates = iwd::proxy(&self.manager, &path, iwd::IFACE_DEVICE)
+            .and_then(|device| iwd::prop_str(&device, "Name"))
+            .and_then(|iface| self.traffic.borrow_mut().sample(&iface));
         let weak = Rc::downgrade(self);
         iwd::diagnostics(&diag, move |d| {
             let Some(c) = weak.upgrade() else { return };
@@ -744,13 +680,13 @@ impl Console {
             if c.connected_station.borrow().is_none() {
                 return;
             }
-            c.set_readouts(d.as_ref());
+            c.set_readouts(d.as_ref(), rates);
         });
     }
 
     /// Refreshes the hotspot's client list, adding IPs from the ARP table.
     fn poll_hotspot_clients(self: &Rc<Self>) {
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return;
         };
         let path = device.object_path().to_string();
@@ -776,8 +712,15 @@ impl Console {
         });
     }
 
-    fn set_readouts(&self, d: Option<&iwd::Diagnostics>) {
-        for (label, (_, value, unit)) in self.ui.tele.readouts.iter().zip(format::readouts(d)) {
+    /// Shows the link's readouts; with `None`, dashes, and the traffic
+    /// meter starts again with the next link.
+    fn set_readouts(&self, d: Option<&iwd::Diagnostics>, rates: Option<traffic::Rates>) {
+        if d.is_none() {
+            self.traffic.borrow_mut().reset();
+        }
+        for (label, (_, value, unit)) in
+            self.ui.tele.readouts.iter().zip(format::readouts(d, rates))
+        {
             let value = glib::markup_escape_text(&value);
             if unit.is_empty() {
                 label.set_markup(&value);
@@ -919,7 +862,7 @@ impl Console {
     /// iwd asks the tray's agent for the password if one is needed.
     fn join_hidden(self: &Rc<Self>) {
         let name = self.ui.table.hidden.name.text().to_string();
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return;
         };
         if !iwd::valid_ssid(&name) {
@@ -1053,123 +996,6 @@ impl Console {
             .set_sensitive(rows || self.ui.table.filter.is_visible());
     }
 
-    fn connect_style_menu(self: &Rc<Self>) {
-        let menu = &self.ui.styles;
-        for dark in [false, true] {
-            for (index, button) in menu.radios[style::kind(dark)].iter().enumerate() {
-                let weak = Rc::downgrade(self);
-                button.connect_toggled(move |b| {
-                    if let Some(c) = weak.upgrade()
-                        && b.is_active()
-                        && !c.syncing_theme.get()
-                    {
-                        c.pick_style(dark, index);
-                    }
-                });
-            }
-        }
-        for dark in [false, true] {
-            let edit = &menu.edit[style::kind(dark)];
-            let weak = Rc::downgrade(self);
-            edit.connect_clicked(move |_| {
-                if let Some(c) = weak.upgrade() {
-                    c.edit_custom(dark);
-                }
-            });
-        }
-    }
-
-    /// Shows Custom and opens its colours window. Changes show here live.
-    /// Save keeps the colours and the choice of Custom; Cancel puts back
-    /// the saved colours and the style picked before. Nothing is saved
-    /// until Save.
-    fn edit_custom(self: &Rc<Self>, dark: bool) {
-        self.ui.styles.popover.popdown();
-        let Some(custom) = style::find(dark, "custom") else {
-            return;
-        };
-        let kind = style::kind(dark);
-        let before = self.style[kind].replace(custom);
-        let saved = self.custom[kind].get();
-        self.apply_theme();
-
-        let preview = {
-            let weak = Rc::downgrade(self);
-            move |p| {
-                if let Some(c) = weak.upgrade() {
-                    c.custom[kind].set(p);
-                    c.queue_theme();
-                }
-            }
-        };
-        let weak = Rc::downgrade(self);
-        let done = Box::new(move |keep: Option<style::Palette>| {
-            let Some(c) = weak.upgrade() else { return };
-            if let Some(p) = keep {
-                let style = (before != custom).then_some(custom);
-                config::save_custom(dark, style, &saved, &p);
-                c.custom[kind].set(p);
-            } else {
-                c.style[kind].set(before);
-                c.custom[kind].set(saved);
-            }
-            c.apply_theme();
-        });
-        let defaults = style::default_palette(dark);
-        custom::open(&self.ui.window, dark, saved, defaults, preview, done);
-    }
-
-    /// Remembers the style for its kind. The menu only offers styles of the
-    /// kind showing, so the choice shows at once.
-    fn pick_style(&self, dark: bool, index: usize) {
-        self.style[style::kind(dark)].set(index);
-        config::save_style(dark, index);
-        self.apply_theme();
-    }
-
-    /// Calls `apply_theme` once the main loop is free, once however many
-    /// changes come first (a slider being dragged sends many).
-    fn queue_theme(self: &Rc<Self>) {
-        if self.theme_queued.replace(true) {
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
-            if let Some(c) = weak.upgrade() {
-                c.theme_queued.set(false);
-                c.apply_theme();
-            }
-        });
-    }
-
-    /// Loads the current palette, points the toggle at the other kind, and
-    /// shows the current choices in the style menu.
-    fn apply_theme(&self) {
-        let dark = self.dark.get();
-        let kind = style::kind(dark);
-        let palette = style::resolve(dark, self.style[kind].get(), self.custom[kind].get());
-        style::apply(&self.css, &palette, dark);
-
-        self.syncing_theme.set(true);
-        let menu = &self.ui.styles;
-        for (k, (radios, group)) in menu.radios.iter().zip(&menu.groups).enumerate() {
-            if let Some(b) = radios.get(self.style[k].get()) {
-                b.set_active(true);
-            }
-            group.set_visible(k == kind);
-        }
-        self.syncing_theme.set(false);
-
-        let theme = &self.ui.theme;
-        if dark {
-            theme.set_icon_name("weather-clear-symbolic");
-            theme.set_tooltip_text(Some("Light"));
-        } else {
-            theme.set_icon_name("weather-clear-night-symbolic");
-            theme.set_tooltip_text(Some("Dark"));
-        }
-    }
-
     fn toggle_filter(&self) {
         let filter = &self.ui.table.filter;
         if filter.is_visible() {
@@ -1191,8 +1017,96 @@ impl Console {
     }
 
     fn station(&self) -> Option<gio::DBusProxy> {
-        let device = iwd::first_device(&self.manager)?;
+        let device = self.device()?;
         iwd::proxy(&self.manager, &device.object_path(), iwd::IFACE_STATION)
+    }
+
+    /// The device every tab shows and acts on.
+    fn device(&self) -> Option<gio::DBusProxy> {
+        self.pick_device(&iwd::devices(&self.manager))
+    }
+
+    /// The chosen device among `devices`. Until one is chosen, or once the
+    /// chosen one is gone (a USB adapter unplugged), the first with a link,
+    /// as the tray icon shows, or else the first; that one is then kept, so
+    /// the view doesn't jump as links come and go.
+    fn pick_device(&self, devices: &[gio::DBusProxy]) -> Option<gio::DBusProxy> {
+        let chosen = self.chosen.borrow().clone();
+        if let Some(device) =
+            chosen.and_then(|path| devices.iter().find(|d| d.object_path().as_str() == path))
+        {
+            return Some(device.clone());
+        }
+        let linked = |d: &&gio::DBusProxy| {
+            iwd::proxy(&self.manager, &d.object_path(), iwd::IFACE_STATION)
+                .and_then(|s| iwd::prop_str(&s, "State"))
+                .is_some_and(|state| iwd::is_connected(&state))
+        };
+        let device = devices.iter().find(linked).or(devices.first())?.clone();
+        *self.chosen.borrow_mut() = Some(device.object_path().to_string());
+        Some(device)
+    }
+
+    /// Shows the picker in place of the device's name while there is more
+    /// than one device, with `current` selected.
+    fn show_devices(&self, devices: &[gio::DBusProxy], current: &gio::DBusProxy) {
+        let ui = &self.ui;
+        let several = devices.len() > 1;
+        ui.device.set_visible(!several);
+        ui.picker.set_visible(several);
+        if !several {
+            return;
+        }
+        let items: Vec<(String, String)> = devices
+            .iter()
+            .map(|d| (d.object_path().to_string(), self.device_label(d)))
+            .collect();
+        self.syncing_picker.set(true);
+        if *self.picker_items.borrow() != items {
+            // Set before the model, whose rows are then drawn at this width.
+            let widest = devices
+                .iter()
+                .filter_map(|d| iwd::prop_str(d, "Name"))
+                .map(|name| name.chars().count())
+                .max()
+                .unwrap_or(0);
+            ui.picker_width.set(i32::try_from(widest).unwrap_or(0));
+            let labels: Vec<&str> = items.iter().map(|(_, label)| label.as_str()).collect();
+            ui.picker.set_model(Some(&gtk::StringList::new(&labels)));
+            *self.picker_items.borrow_mut() = items;
+        }
+        let index = devices
+            .iter()
+            .position(|d| d.object_path() == current.object_path())
+            .and_then(|i| u32::try_from(i).ok())
+            .unwrap_or(gtk::INVALID_LIST_POSITION);
+        ui.picker.set_selected(index);
+        self.syncing_picker.set(false);
+    }
+
+    /// A device's name and its maker, such as "wlan3 · Realtek".
+    fn device_label(&self, device: &gio::DBusProxy) -> String {
+        let name = iwd::prop_str(device, "Name").unwrap_or_default();
+        let vendor = iwd::adapter(&self.manager, device).and_then(|a| iwd::prop_str(&a, "Vendor"));
+        match vendor.as_deref().and_then(iwd::short_vendor) {
+            Some(vendor) => format!("{name}{LABEL_SEPARATOR}{vendor}"),
+            None => name,
+        }
+    }
+
+    /// Switches every tab to the device at `path`.
+    fn choose_device(self: &Rc<Self>, path: String) {
+        if self.chosen.borrow().as_deref() == Some(path.as_str()) {
+            return;
+        }
+        *self.chosen.borrow_mut() = Some(path);
+        // Nothing of the last device's is left showing, even briefly.
+        self.clear_station();
+        self.disarm_forget();
+        self.set_status("", false);
+        self.refresh();
+        // A fresh list, as when the window opens.
+        self.rescan(true);
     }
 
     fn connect_row(self: &Rc<Self>, row: &gtk::ListBoxRow) {
@@ -1212,7 +1126,7 @@ impl Console {
     }
 
     fn disconnect(self: &Rc<Self>) {
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return;
         };
         let progress = self.set_status("Disconnecting…", false);
@@ -1247,7 +1161,7 @@ impl Console {
     }
 
     fn set_power(self: &Rc<Self>, on: bool) {
-        let Some(device) = iwd::first_device(&self.manager) else {
+        let Some(device) = self.device() else {
             return self.queue_refresh();
         };
         let weak = Rc::downgrade(self);
@@ -1367,265 +1281,6 @@ fn confirm(
     dialog.present();
 }
 
-fn build_ui(app: &gtk::Application, config: &WindowConfig) -> Ui {
-    let window = gtk::ApplicationWindow::builder()
-        .application(app)
-        .title("iwdtray")
-        .default_width(config.width)
-        .default_height(config.height)
-        // Sized from iwdtray.conf when opened, then fixed: the layout is
-        // designed for one size and the list scrolls.
-        .resizable(false)
-        .build();
-    window.add_css_class("console");
-
-    let header = gtk::HeaderBar::new();
-    let title = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    title.append(&label("iwdtray", "title"));
-    let device = label("", "dev");
-    title.append(&device);
-    header.set_title_widget(Some(&title));
-    let power = gtk::Switch::builder()
-        .valign(gtk::Align::Center)
-        .tooltip_text("Wi-Fi on/off")
-        .build();
-    header.pack_end(&power);
-    // Its icon and tooltip follow the theme; see `apply_theme`.
-    let theme = gtk::Button::builder().valign(gtk::Align::Center).build();
-    theme.add_css_class("theme-toggle");
-    header.pack_start(&theme);
-    let styles = build_style_menu(&header);
-    window.set_titlebar(Some(&header));
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    window.set_child(Some(&root));
-    // Tabs go above the connection summary, so they stay put when the
-    // readouts hide (every tab but Nearby, and hotspot mode).
-    let tabs = build_tabs(&root);
-    let tele = build_telemetry(&root);
-    let table = build_table(&root);
-    let actions = build_actions(&root);
-    Ui {
-        window,
-        device,
-        power,
-        theme,
-        styles,
-        tabs,
-        tele,
-        table,
-        actions,
-    }
-}
-
-/// The palette button next to the sun/moon toggle, and its menu: a radio
-/// group of styles for each kind, only one of which shows at a time.
-fn build_style_menu(header: &gtk::HeaderBar) -> StyleMenu {
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    list.add_css_class("style-list");
-    let edit = [false, true].map(|dark| {
-        let b = gtk::Button::builder()
-            .icon_name("document-edit-symbolic")
-            .tooltip_text(if dark {
-                "Change the custom dark colours"
-            } else {
-                "Change the custom light colours"
-            })
-            .valign(gtk::Align::Center)
-            .build();
-        b.add_css_class("custom-edit");
-        b
-    });
-    let group = |heading: &str, dark: bool| {
-        let group = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        group.append(&label(heading, "readout-label"));
-        let mut buttons: Vec<gtk::CheckButton> = Vec::new();
-        for s in style::styles(dark) {
-            let button = gtk::CheckButton::with_label(s.name);
-            if let Some(first) = buttons.first() {
-                button.set_group(Some(first));
-            }
-            if s.look == style::Look::Custom {
-                button.set_tooltip_text(Some("Your own colours, from iwdtray.conf"));
-                // The radio, then its edit button to the side.
-                let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                line.append(&button);
-                line.append(&edit[style::kind(dark)]);
-                group.append(&line);
-            } else {
-                group.append(&button);
-            }
-            buttons.push(button);
-        }
-        list.append(&group);
-        (group, buttons)
-    };
-    let [(light_group, light), (dark_group, dark)] =
-        [("LIGHT STYLES", false), ("DARK STYLES", true)]
-            .map(|(heading, dark)| group(heading, dark));
-
-    let popover = gtk::Popover::builder().child(&list).build();
-    popover.add_css_class("styles");
-    let button = gtk::MenuButton::builder()
-        .icon_name("color-select-symbolic")
-        .tooltip_text("Styles")
-        .popover(&popover)
-        .valign(gtk::Align::Center)
-        .build();
-    button.add_css_class("theme-toggle");
-    header.pack_start(&button);
-    StyleMenu {
-        groups: [light_group, dark_group],
-        radios: [light, dark],
-        edit,
-        popover,
-    }
-}
-
-fn build_tabs(root: &gtk::Box) -> Tabs {
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 14);
-    bar.add_css_class("tabs");
-    let nearby = gtk::ToggleButton::builder()
-        .label("NEARBY")
-        .active(true)
-        .build();
-    let tab = |text: &str| {
-        gtk::ToggleButton::builder()
-            .label(text)
-            .group(&nearby)
-            .build()
-    };
-    let tabs = Tabs {
-        hidden: tab("HIDDEN"),
-        saved: tab("SAVED"),
-        hotspot: tab("HOTSPOT"),
-        nearby: nearby.clone(),
-    };
-    // HIDDEN sits next to NEARBY: both are about what's in range.
-    for tab in [&tabs.nearby, &tabs.hidden, &tabs.saved, &tabs.hotspot] {
-        tab.add_css_class("tab");
-        tab.set_focus_on_click(false);
-        bar.append(tab);
-    }
-    root.append(&bar);
-    tabs
-}
-
-fn build_telemetry(root: &gtk::Box) -> Telemetry {
-    let tele = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    tele.add_css_class("tele");
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    top.add_css_class("tele-top");
-    let ssid = label("", "ssid");
-    ssid.set_hexpand(true);
-    ssid.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let live = label("", "live");
-    top.append(&ssid);
-    top.append(&live);
-    tele.append(&top);
-
-    let grid = gtk::Grid::builder()
-        .column_spacing(12)
-        .row_spacing(8)
-        .column_homogeneous(true)
-        .build();
-    let readouts = format::readouts(None).map(|(name, _, _)| {
-        let cell = gtk::Box::new(gtk::Orientation::Vertical, 1);
-        cell.append(&label(name, "readout-label"));
-        let value = label("", "readout-value");
-        value.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        cell.append(&value);
-        (cell, value)
-    });
-    for ((cell, _), i) in readouts.iter().zip(0..) {
-        grid.attach(cell, i % 3, i / 3, 1, 1);
-    }
-    tele.append(&grid);
-    root.append(&tele);
-    Telemetry {
-        ssid,
-        live,
-        readouts: readouts.map(|(_, value)| value),
-        grid,
-        top,
-    }
-}
-
-/// The filter entry, the tabs' pages, and the status line.
-fn build_table(root: &gtk::Box) -> Table {
-    let filter = gtk::SearchEntry::builder()
-        .placeholder_text("Filter networks")
-        .visible(false)
-        .build();
-    filter.add_css_class("filter");
-    root.append(&filter);
-
-    let nearby = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let (head, nearby_columns) =
-        widgets::heading("SSID", ["SIGNAL", "dBm", "SEC", "APs"], TABLE_GAP);
-    nearby.append(&head);
-    let (nearby_list, nearby_empty) = widgets::list(gtk::SelectionMode::Single, NEARBY_EMPTY);
-    nearby.append(&widgets::scrolled(&nearby_list));
-
-    let (saved_page, saved_list, saved_empty, saved_columns) = saved::page();
-    let hidden = hidden::Page::new();
-    let hotspot = hotspot::Page::new();
-    let stack = gtk::Stack::builder().vexpand(true).build();
-    stack.add_named(&nearby, Some("nearby"));
-    stack.add_named(&hidden.root, Some("hidden"));
-    stack.add_named(&saved_page, Some("saved"));
-    stack.add_named(&hotspot.root, Some("hotspot"));
-    root.append(&stack);
-
-    let status = label("", "status");
-    status.set_wrap(true);
-    status.set_visible(false);
-    root.append(&status);
-
-    Table {
-        filter,
-        stack,
-        nearby_list,
-        nearby_empty,
-        nearby_columns,
-        hidden,
-        saved_list,
-        saved_empty,
-        saved_columns,
-        hotspot,
-        status,
-    }
-}
-
-/// A button for each action.
-fn build_actions(root: &gtk::Box) -> Actions {
-    // Buttons have one fixed width (style.css) and sit on the left. Four of
-    // them with 6 px gaps fit the 390 px window.
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    bar.add_css_class("actions");
-    let button = |what: &str| {
-        let b = gtk::Button::builder()
-            .label(what)
-            .focus_on_click(false)
-            .build();
-        b.add_css_class("action");
-        bar.append(&b);
-        b
-    };
-    let actions = Actions {
-        connect: button("Connect"),
-        disconnect: button("Disconnect"),
-        rescan: button("Rescan"),
-        forget: button("Forget"),
-        start: button("Start"),
-        stop: button("Stop"),
-        filter: button("Filter"),
-    };
-    root.append(&bar);
-    actions
-}
-
-/// A row's position in its list's model.
 /// Selects row `i`, giving it the keyboard focus if the list had it before
 /// its rows were replaced.
 fn select(list: &gtk::ListBox, i: usize, focus: bool) {
@@ -1649,6 +1304,7 @@ fn refilter(list: &gtk::ListBox, empty: &gtk::Label) {
     empty.set_visible(list.row_at_index(0).is_none());
 }
 
+/// A row's position in its list's model.
 fn row_index(row: &gtk::ListBoxRow) -> usize {
     usize::try_from(row.index()).unwrap_or(usize::MAX)
 }

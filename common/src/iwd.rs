@@ -140,14 +140,30 @@ pub fn prop_bool(proxy: &gio::DBusProxy, name: &str) -> Option<bool> {
     proxy.cached_property(name)?.get()
 }
 
-/// The device iwdtray shows: the first one by object path.
+/// Every wireless device, by object path: iwd numbers adapters in the order
+/// it found them, so a built-in card comes before ones plugged in later.
 #[must_use]
-pub fn first_device(manager: &gio::DBusObjectManagerClient) -> Option<gio::DBusProxy> {
-    manager
+pub fn devices(manager: &gio::DBusObjectManagerClient) -> Vec<gio::DBusProxy> {
+    let mut devices: Vec<gio::DBusProxy> = manager
         .objects()
         .iter()
         .filter_map(|o| DBusObjectExt::interface(o, IFACE_DEVICE)?.downcast().ok())
-        .min_by(|a: &gio::DBusProxy, b| a.object_path().cmp(&b.object_path()))
+        .collect();
+    devices.sort_by_key(gio::DBusProxy::object_path);
+    devices
+}
+
+/// The first device by object path.
+#[must_use]
+pub fn first_device(manager: &gio::DBusObjectManagerClient) -> Option<gio::DBusProxy> {
+    devices(manager).into_iter().next()
+}
+
+/// The first word of a vendor name ("Realtek Semiconductor Corp." is
+/// "Realtek"), short enough to tell adapters apart in a menu.
+#[must_use]
+pub fn short_vendor(vendor: &str) -> Option<&str> {
+    vendor.split_whitespace().next()
 }
 
 /// The adapter (radio) a device belongs to.
@@ -224,7 +240,14 @@ pub fn on_any_change(manager: &gio::DBusObjectManagerClient, f: impl Fn() + Clon
 
 #[cfg(test)]
 mod tests {
-    use super::signal_level;
+    use super::{short_vendor, signal_level};
+
+    #[test]
+    fn vendors_shorten_to_their_first_word() {
+        assert_eq!(short_vendor("Realtek Semiconductor Corp."), Some("Realtek"));
+        assert_eq!(short_vendor("Intel Corporation"), Some("Intel"));
+        assert_eq!(short_vendor("  "), None);
+    }
 
     /// iwd picks the first threshold the reading reaches, so a reading on a
     /// threshold belongs to the stronger level.

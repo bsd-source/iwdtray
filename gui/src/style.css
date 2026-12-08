@@ -64,6 +64,28 @@ menubutton.theme-toggle > button:checked { color: @k_amber; border-color: alpha(
 button.custom-edit { border-radius: 5px; padding: 1px 4px; }
 button.custom-edit:hover { color: @k_action; border-color: alpha(@k_action, 0.7); background: alpha(@k_action, 0.10); }
 
+/* The device picker in the title, shown in place of the device's name when
+   there are several: outlined like the buttons beside it, in the name's
+   small faint type, and its menu in the style menu's colours. */
+dropdown.device-picker > button {
+  background: transparent;
+  border: 1px solid @k_line;
+  border-radius: 6px;
+  box-shadow: none;
+  min-height: 0;
+  padding: 1px 6px;
+  color: @k_faint;
+  font-size: 9pt;
+}
+dropdown.device-picker > button:hover,
+dropdown.device-picker > button:checked { color: @k_amber; border-color: alpha(@k_amber, 0.7); background: alpha(@k_amber, 0.10); }
+dropdown.device-picker popover > contents { background: @k_panel; color: @k_ink; border: 1px solid @k_line; border-radius: 8px; padding: 4px; }
+dropdown.device-picker popover > arrow { background: @k_panel; border-color: @k_line; }
+dropdown.device-picker popover listview { background: transparent; color: @k_ink; }
+dropdown.device-picker popover listview > row { border-radius: 5px; padding: 3px 8px; }
+dropdown.device-picker popover listview > row:hover,
+dropdown.device-picker popover listview > row:selected { background: alpha(@k_amber, 0.10); color: @k_amber; }
+
 .tele { padding: 14px 16px 12px; border-bottom: 1px solid @k_line; }
 .ssid { font-size: 12pt; font-weight: 600; }
 /* Rule under the network name, separating it from the readouts. */

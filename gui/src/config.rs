@@ -197,7 +197,7 @@ mod tests {
     use crate::style;
 
     fn custom_index(dark: bool) -> usize {
-        style::find(dark, "custom").unwrap()
+        style::find(dark, "custom").expect("every kind has a Custom style")
     }
 
     #[test]

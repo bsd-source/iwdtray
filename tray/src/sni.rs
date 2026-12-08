@@ -45,6 +45,8 @@ const IFACE: &str = "org.kde.StatusNotifierItem";
 struct Display {
     icon: String,
     title: String,
+    /// The tooltip's lines (see `Summary::tooltip`).
+    tooltip: Vec<String>,
     theme_path: String,
 }
 
@@ -71,6 +73,7 @@ impl StatusNotifierItem {
         let display = Rc::new(RefCell::new(Display {
             icon: "network-wireless-symbolic".to_owned(),
             title: "iwdtray".to_owned(),
+            tooltip: Vec::new(),
             theme_path: icon_theme_path.to_owned(),
         }));
         let shown = Rc::clone(&display);
@@ -99,7 +102,7 @@ impl StatusNotifierItem {
             &bus_name,
             gio::BusNameOwnerFlags::NONE,
             |_, _| {},
-            |_, name| eprintln!("Lost bus name {name}"),
+            |_, name| log!("Lost bus name {name}"),
         );
 
         // Register now if a tray host is running, and again whenever one
@@ -123,22 +126,24 @@ impl StatusNotifierItem {
         })
     }
 
-    /// Changes the icon and title, notifying the panel only if they differ.
-    pub fn set(&self, icon: String, title: String) {
+    /// Changes the icon, title and tooltip, notifying the panel only if
+    /// they differ.
+    pub fn set(&self, icon: String, title: String, tooltip: Vec<String>) {
         {
             let mut d = self.display.borrow_mut();
-            if d.icon == icon && d.title == title {
+            if d.icon == icon && d.title == title && d.tooltip == tooltip {
                 return;
             }
             d.icon = icon;
             d.title = title;
+            d.tooltip = tooltip;
         }
         for signal in ["NewIcon", "NewTitle", "NewToolTip"] {
             if let Err(e) = self
                 .connection
                 .emit_signal(None, ITEM_PATH, IFACE, signal, None)
             {
-                eprintln!("Failed to emit {signal}: {e}");
+                log!("Failed to emit {signal}: {e}");
             }
         }
     }
@@ -167,16 +172,47 @@ fn property(d: &Display, name: &str) -> Variant {
         "IconPixmap" => no_pixmaps().to_variant(),
         // The pixmaps go in unwrapped: a Variant inside a tuple would be
         // sent boxed, as `v`, giving (svss) where the spec says (sa(iiay)ss).
-        "ToolTip" => (d.icon.as_str(), no_pixmaps(), d.title.as_str(), "").to_variant(),
+        // Panels may show tooltip text as markup (the spec allows it), and
+        // it holds network names, which anyone nearby can choose.
+        // All of it as the tooltip's title, with no text beneath: panels
+        // set a title apart (Xfce's in bold), and no line is a heading.
+        "ToolTip" => (
+            d.icon.as_str(),
+            no_pixmaps(),
+            d.tooltip
+                .iter()
+                .map(|line| escape_markup(line))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            "",
+        )
+            .to_variant(),
         "ItemIsMenu" => false.to_variant(),
         // GDBus checks names against the introspection data first, so this
         // is only reached if the two disagree; an empty value rather than
         // ending the tray.
         _ => {
-            eprintln!("StatusNotifierItem: no property {name}");
+            log!("StatusNotifierItem: no property {name}");
             "".to_variant()
         }
     }
+}
+
+/// `text` with the characters markup gives meaning to escaped, so a panel
+/// that reads it as markup shows it as written.
+fn escape_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn no_pixmaps() -> Vec<(i32, i32, Vec<u8>)> {
@@ -196,7 +232,7 @@ fn register_with_watcher(connection: &gio::DBusConnection, bus_name: &str) {
         gio::Cancellable::NONE,
         |result| {
             if let Err(e) = result {
-                eprintln!("Failed to register with StatusNotifierWatcher: {e}");
+                log!("Failed to register with StatusNotifierWatcher: {e}");
             }
         },
     );
@@ -211,11 +247,34 @@ mod tests {
         let d = Display {
             icon: "network-wireless-symbolic".into(),
             title: "Lighthouse".into(),
+            tooltip: Vec::new(),
             theme_path: String::new(),
         };
         assert_eq!(property(&d, "IconPixmap").type_().as_str(), "a(iiay)");
         assert_eq!(property(&d, "ToolTip").type_().as_str(), "(sa(iiay)ss)");
         // An unknown name doesn't take the tray down.
         assert_eq!(property(&d, "NoSuchProperty").str(), Some(""));
+    }
+
+    #[test]
+    fn the_tooltip_shows_a_network_name_as_written() {
+        let d = Display {
+            icon: String::new(),
+            title: "Connected to <b>Tom & Jerry's</b>".into(),
+            tooltip: vec![
+                "wlan0: Connected to <b>Tom & Jerry's</b>".into(),
+                "wlan3: Disabled".into(),
+            ],
+            theme_path: String::new(),
+        };
+        // One escaped line per device, all in the title, none beneath.
+        let tooltip = property(&d, "ToolTip");
+        assert_eq!(
+            tooltip.child_value(2).str(),
+            Some("wlan0: Connected to &lt;b&gt;Tom &amp; Jerry&#39;s&lt;/b&gt;\nwlan3: Disabled")
+        );
+        assert_eq!(tooltip.child_value(3).str(), Some(""));
+        // Title is plain text by the spec, so it stays as it is.
+        assert_eq!(property(&d, "Title").str(), Some(d.title.as_str()));
     }
 }

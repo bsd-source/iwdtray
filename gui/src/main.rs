@@ -12,6 +12,7 @@ mod iwd;
 mod prompt;
 mod saved;
 mod style;
+mod traffic;
 mod widgets;
 mod window;
 

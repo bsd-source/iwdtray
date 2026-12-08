@@ -9,14 +9,14 @@ use gio::prelude::*;
 use crate::config::Colors;
 use crate::icons::{self, Colorizer};
 use crate::sni::StatusNotifierItem;
-use crate::status::Status;
+use crate::status::Summary;
 
 pub struct Tray {
     item: StatusNotifierItem,
     colors: RefCell<Colors>,
     colorizer: RefCell<Colorizer>,
     theme: RefCell<String>,
-    status: RefCell<Option<Status>>,
+    summary: RefCell<Option<Summary>>,
     /// Set while a colour reload waits for the main loop.
     reload_queued: Cell<bool>,
 }
@@ -34,13 +34,13 @@ impl Tray {
             colors: RefCell::new(Colors::load()),
             colorizer: RefCell::new(colorizer),
             theme: RefCell::new(icons::current_theme(session)),
-            status: RefCell::new(None),
+            summary: RefCell::new(None),
             reload_queued: Cell::new(false),
         })
     }
 
-    pub fn show(&self, status: &Status) {
-        *self.status.borrow_mut() = Some(status.clone());
+    pub fn show(&self, summary: &Summary) {
+        *self.summary.borrow_mut() = Some(summary.clone());
         self.render();
     }
 
@@ -70,10 +70,11 @@ impl Tray {
     }
 
     fn render(&self) {
-        let status = self.status.borrow();
-        let Some(status) = status.as_ref() else {
+        let summary = self.summary.borrow();
+        let Some(summary) = summary.as_ref() else {
             return;
         };
+        let status = &summary.best;
         let base = status.icon_name();
         let colors = self.colors.borrow();
         let icon = status
@@ -84,7 +85,7 @@ impl Tray {
                     .colored(&self.theme.borrow(), base, color)
             })
             .unwrap_or_else(|| base.to_owned());
-        self.item.set(icon, status.title());
+        self.item.set(icon, status.title(), summary.tooltip());
     }
 }
 
@@ -96,7 +97,7 @@ pub fn watch_settings(tray: &Rc<Tray>) -> Vec<gio::FileMonitor> {
         .filter_map(|path| {
             let monitor = gio::File::for_path(path)
                 .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
-                .inspect_err(|e| eprintln!("Cannot watch {}: {e}", path.display()))
+                .inspect_err(|e| log!("Cannot watch {}: {e}", path.display()))
                 .ok()?;
             let weak = Rc::downgrade(tray);
             monitor.connect_changed(move |_, _, _, _| {

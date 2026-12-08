@@ -1,6 +1,31 @@
-//! The tray icon's colours, from `[tray colors]` in `iwdtray.conf`.
+//! The tray's settings in `iwdtray.conf`: the icon's colours, from
+//! `[tray colors]`, and `[adapters]`.
 
 use iwdtray_common::config::Config;
+
+const ADAPTERS: &str = "adapters";
+const AUTO_CONNECT_ALL: &str = "auto-connect-all";
+
+/// Whether an adapter that appears while another is online may auto-connect
+/// (`[adapters] auto-connect-all`); no unless set. Read afresh each time,
+/// as it is only needed when an adapter appears.
+pub fn auto_connect_all() -> bool {
+    auto_connect_all_in(&Config::load())
+}
+
+fn auto_connect_all_in(config: &Config) -> bool {
+    config.warn_unknown(ADAPTERS, &[AUTO_CONNECT_ALL]);
+    match config.string(ADAPTERS, AUTO_CONNECT_ALL).as_deref() {
+        None | Some("no" | "false" | "off" | "0") => false,
+        Some("yes" | "true" | "on" | "1") => true,
+        Some(other) => {
+            log!(
+                "iwdtray.conf: [{ADAPTERS}] {AUTO_CONNECT_ALL} = {other} is not yes or no; using no"
+            );
+            false
+        }
+    }
+}
 
 const GROUP: &str = "tray colors";
 /// Leaves an icon in the icon theme's own colour.
@@ -66,9 +91,7 @@ impl Colors {
             } else if is_safe_color(&value) {
                 Some(value)
             } else {
-                eprintln!(
-                    "iwdtray.conf: [{GROUP}] {key} = {value} is not a colour; using {default}"
-                );
+                log!("iwdtray.conf: [{GROUP}] {key} = {value} is not a colour; using {default}");
                 Some(default.to_owned())
             }
         }))
@@ -95,7 +118,19 @@ fn is_safe_color(value: &str) -> bool {
 mod tests {
     use iwdtray_common::config::{Config, TEMPLATE};
 
-    use super::{Colors, GROUP, Slot, is_safe_color};
+    use super::{Colors, GROUP, Slot, auto_connect_all_in, is_safe_color};
+
+    #[test]
+    fn every_adapter_auto_connects_only_when_told_to() {
+        let with = |text: &str| auto_connect_all_in(&Config::from_text(text));
+        assert!(!with(""));
+        assert!(!with("[adapters]\nauto-connect-all = no\n"));
+        assert!(with("[adapters]\nauto-connect-all = yes\n"));
+        assert!(with("[adapters]\nauto-connect-all = true\n"));
+        assert!(!with("[adapters]\nauto-connect-all = maybe\n"));
+        // The shipped file keeps the default.
+        assert!(!with(TEMPLATE));
+    }
 
     #[test]
     fn accepts_css_colors() {

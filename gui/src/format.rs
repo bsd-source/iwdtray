@@ -1,6 +1,7 @@
 //! Text formatting for readings, kept free of GTK so it can be unit tested.
 
 use crate::iwd::Diagnostics;
+use crate::traffic::Rates;
 
 /// `-46` → `"−46"`, with a real minus sign so columns line up.
 pub fn signed(v: i64) -> String {
@@ -43,9 +44,14 @@ pub fn signal_dots(dbm: i16) -> u8 {
     DOTS - iwdtray_common::iwd::signal_level(dbm)
 }
 
-/// `9607` (units of 100 kbit/s) → `"960.7"` Mbit/s.
-pub fn megabits(rate: u32) -> String {
-    format!("{}.{}", rate / 10, rate % 10)
+/// A speed in bits per second as (value, unit): whole kbit/s below one
+/// Mbit/s, so a trickle still shows, and Mbit/s to one place above.
+pub fn speed(bits_per_second: f64) -> (String, &'static str) {
+    if bits_per_second < 1_000_000.0 {
+        (format!("{:.0}", bits_per_second / 1_000.0), "kbit/s")
+    } else {
+        (format!("{:.1}", bits_per_second / 1_000_000.0), "Mbit/s")
+    }
 }
 
 /// `856` → `"00:14:16"`.
@@ -71,8 +77,12 @@ pub const DASH: &str = "\u{2014}";
 /// Number of readouts, shown three per row.
 pub const READOUTS: usize = 9;
 
-/// The readouts as (label, value, unit), in display order.
-pub fn readouts(d: Option<&Diagnostics>) -> [(&'static str, String, &'static str); READOUTS] {
+/// The readouts as (label, value, unit), in display order. `rates` is the
+/// traffic actually moving, which iwd doesn't report.
+pub fn readouts(
+    d: Option<&Diagnostics>,
+    rates: Option<Rates>,
+) -> [(&'static str, String, &'static str); READOUTS] {
     let dash = || DASH.to_owned();
     let none = Diagnostics::default();
     let d = d.unwrap_or(&none);
@@ -81,12 +91,14 @@ pub fn readouts(d: Option<&Diagnostics>) -> [(&'static str, String, &'static str
         ("SIGNAL", dbm(d.rssi), "dBm"),
         ("AVERAGE", dbm(d.average_rssi), "dBm"),
         ("UP TIME", d.connected_secs.map_or_else(dash, uptime), ""),
-        (
-            "DOWNLOAD",
-            d.rx_bitrate.map_or_else(dash, megabits),
-            "Mbit/s",
-        ),
-        ("UPLOAD", d.tx_bitrate.map_or_else(dash, megabits), "Mbit/s"),
+        {
+            let (value, unit) = rates.map_or_else(|| (dash(), ""), |r| speed(r.down));
+            ("DOWNLOAD", value, unit)
+        },
+        {
+            let (value, unit) = rates.map_or_else(|| (dash(), ""), |r| speed(r.up));
+            ("UPLOAD", value, unit)
+        },
         (
             "FREQUENCY",
             d.frequency.map_or_else(dash, |f| f.to_string()),
@@ -113,7 +125,9 @@ mod tests {
     #[test]
     fn formats_this_laptops_link() {
         assert_eq!(signed(-46), "\u{2212}46");
-        assert_eq!(megabits(9607), "960.7");
+        assert_eq!(speed(0.0), ("0".into(), "kbit/s"));
+        assert_eq!(speed(312_400.0), ("312".into(), "kbit/s"));
+        assert_eq!(speed(12_440_000.0), ("12.4".into(), "Mbit/s"));
         assert_eq!(uptime(856), "00:14:16");
         assert_eq!(security("WPA3-Personal"), "WPA3-PSK");
     }
@@ -139,6 +153,6 @@ mod tests {
 
     #[test]
     fn readouts_without_diagnostics_are_dashes() {
-        assert!(readouts(None).iter().all(|(_, v, _)| v == DASH));
+        assert!(readouts(None, None).iter().all(|(_, v, _)| v == DASH));
     }
 }

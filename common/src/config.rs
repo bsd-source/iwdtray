@@ -13,12 +13,13 @@ const SYSCONFDIR: &str = match option_env!("SYSCONFDIR") {
 const DIR_NAME: &str = "iwdtray";
 const FILE_NAME: &str = "iwdtray.conf";
 /// Every group the file can have, across both binaries.
-const GROUPS: [&str; 5] = [
+const GROUPS: [&str; 6] = [
     "window size",
     "window theme",
     "dark theme colors",
     "light theme colors",
     "tray colors",
+    "adapters",
 ];
 
 /// The settings in effect: the user's file, then the system-wide one.

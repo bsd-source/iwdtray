@@ -168,9 +168,6 @@ fn sort_saved(saved: &mut [Saved]) {
 pub struct Diagnostics {
     pub rssi: Option<i16>,
     pub average_rssi: Option<i16>,
-    /// Receive and transmit bitrates in units of 100 kbit/s, as iwd reports.
-    pub rx_bitrate: Option<u32>,
-    pub tx_bitrate: Option<u32>,
     pub frequency: Option<u32>,
     pub channel: Option<u16>,
     pub security: Option<String>,
@@ -186,8 +183,6 @@ impl Diagnostics {
         Self {
             rssi: get("RSSI").and_then(|v| v.get()),
             average_rssi: get("AverageRSSI").and_then(|v| v.get()),
-            rx_bitrate: get("RxBitrate").and_then(|v| v.get()),
-            tx_bitrate: get("TxBitrate").and_then(|v| v.get()),
             frequency: get("Frequency").and_then(|v| v.get()),
             channel: get("Channel").and_then(|v| v.get()),
             security: get("Security").and_then(|v| v.str().map(str::to_owned)),
@@ -332,8 +327,6 @@ mod tests {
             Diagnostics {
                 rssi: Some(-46),
                 average_rssi: Some(-44),
-                rx_bitrate: Some(9607),
-                tx_bitrate: Some(7206),
                 frequency: Some(5785),
                 channel: Some(157),
                 security: Some("WPA3-Personal".into()),

@@ -1,6 +1,21 @@
 //! iwdtray tray indicator and iwd agent (Rust rewrite). Deliberately GTK-free:
 //! anything needing a window runs as a separate `iwdtray-gui` process.
 
+/// Like `eprintln!`, with the local time first, so a log can be lined up
+/// with iwd's and the kernel's.
+macro_rules! log {
+    ($($arg:tt)*) => {
+        eprintln!(
+            "{} {}",
+            gio::glib::DateTime::now_local()
+                .and_then(|t| t.format("%T"))
+                .map(|t| t.to_string())
+                .unwrap_or_default(),
+            format_args!($($arg)*)
+        )
+    };
+}
+
 mod agent;
 mod config;
 mod export;
@@ -23,12 +38,12 @@ fn main() -> glib::ExitCode {
     let session = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("Cannot connect to the session bus: {e}");
+            log!("Cannot connect to the session bus: {e}");
             return glib::ExitCode::FAILURE;
         }
     };
     if !first_instance(&session) {
-        eprintln!("iwdtray is already running");
+        log!("iwdtray is already running");
         return glib::ExitCode::SUCCESS;
     }
 
@@ -39,7 +54,7 @@ fn main() -> glib::ExitCode {
         .ok()
         .filter(|p| p.is_file());
     if gui.is_none() {
-        eprintln!("iwdtray-gui not found next to iwdtray; no window or passphrase prompt");
+        log!("iwdtray-gui not found next to iwdtray; no window or passphrase prompt");
     }
 
     let window = gui.clone();
@@ -47,12 +62,12 @@ fn main() -> glib::ExitCode {
         // The window is single-instance: a second click raises it.
         let Some(window) = &window else { return };
         if let Err(e) = gio::Subprocess::newv(&[window.as_os_str()], gio::SubprocessFlags::NONE) {
-            eprintln!("Failed to open the iwdtray window: {e}");
+            log!("Failed to open the iwdtray window: {e}");
         }
     }) {
         Ok(tray) => Rc::new(tray),
         Err(e) => {
-            eprintln!("Failed to create tray item: {e}");
+            log!("Failed to create tray item: {e}");
             return glib::ExitCode::FAILURE;
         }
     };
@@ -66,7 +81,7 @@ fn main() -> glib::ExitCode {
     let monitor = match iwd::Monitor::new(move |status| t.show(status)) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Cannot watch iwd on the system bus: {e}");
+            log!("Cannot watch iwd on the system bus: {e}");
             return glib::ExitCode::FAILURE;
         }
     };
@@ -74,7 +89,7 @@ fn main() -> glib::ExitCode {
     // Without the prompt, stay out of iwd's way so another agent can answer.
     let agent = gui.as_deref().and_then(|prompt| {
         agent::Agent::new(monitor.manager(), prompt)
-            .inspect_err(|e| eprintln!("Cannot export the iwd agent: {e}"))
+            .inspect_err(|e| log!("Cannot export the iwd agent: {e}"))
             .ok()
     });
 

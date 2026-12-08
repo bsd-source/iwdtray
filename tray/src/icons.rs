@@ -32,7 +32,7 @@ impl Colorizer {
         if let Err(e) = std::fs::remove_dir_all(&dir)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            eprintln!("Cannot clear {}: {e}", dir.display());
+            log!("Cannot clear {}: {e}", dir.display());
         }
         Self {
             dir,
@@ -67,14 +67,14 @@ impl Colorizer {
     fn create(&self, theme: &str, icon: &str, color: &str, name: String) -> Option<String> {
         let sources = find_icon(&icon_dirs(), theme, icon);
         if sources.is_empty() {
-            eprintln!("Icon {icon} not found in theme {theme}; using it uncoloured");
+            log!("Icon {icon} not found in theme {theme}; using it uncoloured");
             return None;
         }
 
         let mut written = 0;
         for (slot, source) in sources {
             let colored = std::fs::read_to_string(&source)
-                .inspect_err(|e| eprintln!("Cannot read {}: {e}", source.display()))
+                .inspect_err(|e| log!("Cannot read {}: {e}", source.display()))
                 .ok()
                 .and_then(|svg| recolor(&svg, color));
             let Some(colored) = colored else { continue };
@@ -86,7 +86,7 @@ impl Colorizer {
                 .join(format!("{name}.svg"));
             match write_atomic(&path, colored.as_bytes()) {
                 Ok(()) => written += 1,
-                Err(e) => eprintln!("Cannot write {}: {e}", path.display()),
+                Err(e) => log!("Cannot write {}: {e}", path.display()),
             }
         }
         (written > 0).then_some(name)

@@ -9,10 +9,18 @@ A tray icon and GUI front-end for [iwd](https://iwd.wiki.kernel.org/) written in
 
 - **Nearby**: networks in range with signal, security and access points;
   connect, disconnect, rescan and filter. The connected network's link
-  details (signal, speeds, frequency, channel) are shown above the list.
+  details (signal, live download and upload speeds, frequency, channel)
+  are shown above the list and update every second.
 - **Hidden**: join a network that doesn't broadcast its name.
 - **Saved**: known networks, with auto-connect on or off, and forget.
 - **Hotspot**: run the Wi-Fi card as an access point and see who joined.
+- **Several adapters**: with more than one Wi-Fi adapter (a built-in card
+  and USB ones, say), a menu in the title bar picks the one every tab
+  shows and acts on, so one can run a hotspot while another stays online.
+  The tray icon shows the best link, and its tooltip lists each adapter.
+  An adapter that appears while another is online doesn't auto-connect
+  until you pick a network for it, unless `[adapters] auto-connect-all =
+  yes`.
 - **Passwords**: when iwd needs a passphrase, a small prompt asks for it.
 - **Styles**: dark and light, each in its own colours or yours (see
   [Styles](#styles)).
